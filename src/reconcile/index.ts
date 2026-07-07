@@ -1,0 +1,73 @@
+import { EventEmitter } from 'node:events';
+import type { KalshiClient } from '../kalshi/client.js';
+import type { BetRow, BetTrackerDb } from '../db/index.js';
+import { log } from '../log.js';
+
+/**
+ * Settlement reconciler (DESIGN.md 5.3). Polls GET /portfolio/settlements from the
+ * persisted cursor, grades open bets, and emits events. Never talks to Discord
+ * directly - the orchestrator handles posting.
+ *
+ * Events:
+ *  - 'betSettled' (bet: BetRow)               a bet reached a terminal state
+ *  - 'passComplete' (info: { settledCount })  one polling pass finished
+ */
+export class Reconciler extends EventEmitter {
+  private timer: NodeJS.Timeout | null = null;
+  private running = false;
+
+  constructor(
+    private readonly client: KalshiClient,
+    private readonly db: BetTrackerDb,
+    private readonly userName: string,
+    private readonly intervalSec: number,
+  ) {
+    super();
+  }
+
+  start(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => void this.safeRunOnce(), this.intervalSec * 1000);
+    void this.safeRunOnce();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  private async safeRunOnce(): Promise<void> {
+    if (this.running) return; // never overlap passes
+    this.running = true;
+    try {
+      await this.runOnce();
+    } catch (err) {
+      // REST client already retried with backoff; log and let the next tick retry
+      log.error('reconcile pass failed', { error: String(err) });
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** One full polling pass. Idempotent: replays are no-ops via the settlements PK. */
+  async runOnce(): Promise<number> {
+    const cursor = this.db.getSettlementsCursorTs(this.userName);
+    const settlements = await this.client.getAllSettlementsSince(cursor);
+    let settledCount = 0;
+    for (const s of settlements) {
+      const res = this.db.applySettlement(s, this.userName);
+      if (!res.inserted) continue;
+      if (res.gradedBets.length === 0) {
+        log.info('settlement with no open bets stored', { user: this.userName, ticker: s.ticker, result: s.market_result });
+        continue;
+      }
+      for (const bet of res.gradedBets) {
+        settledCount++;
+        log.info('bet settled', { user: this.userName, orderId: bet.order_id, ticker: bet.market_ticker, status: bet.status });
+        this.emit('betSettled', bet satisfies BetRow);
+      }
+    }
+    this.emit('passComplete', { settledCount });
+    return settledCount;
+  }
+}

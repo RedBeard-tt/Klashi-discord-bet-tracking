@@ -1,0 +1,311 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  disambiguateName,
+  handleBets,
+  handleLeaderboard,
+  handleRegisterCommand,
+  handleRegisterModal,
+  handleStatus,
+  handleSync,
+  handleUnregister,
+  normalizePem,
+  type BotDeps,
+  type ThinInteraction,
+  type TrackerController,
+} from '../src/discord/bot.js';
+import type { DiscordEmbed } from '../src/discord/embeds.js';
+
+const VALID_PEM = '-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----';
+
+/** Fake controller with sensible defaults; override per test. */
+function fakeController(overrides: Partial<TrackerController> = {}): TrackerController {
+  return {
+    register: vi.fn(async () => 'Alice'),
+    unregister: vi.fn(async () => 'Alice'),
+    sync: vi.fn(async () => ({ name: 'Alice', imported: 0 })),
+    statusList: vi.fn(() => []),
+    listBets: vi.fn(async () => ({ name: 'Alice', empty: true as const })),
+    postLeaderboardNow: vi.fn(async () => {}),
+    announce: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+interface FakeInteraction extends ThinInteraction {
+  replies: string[];
+  edits: string[];
+  replyEmbeds: DiscordEmbed[];
+  editEmbeds: DiscordEmbed[];
+  deferred: boolean;
+  modalShown: boolean;
+}
+
+function fakeInteraction(opts: {
+  fields?: Record<string, string>;
+  options?: Record<string, string | null>;
+  memberDisplayName?: string | null;
+  userDisplayName?: string | null;
+  username?: string;
+  userId?: string;
+} = {}): FakeInteraction {
+  const state = {
+    replies: [] as string[],
+    edits: [] as string[],
+    replyEmbeds: [] as DiscordEmbed[],
+    editEmbeds: [] as DiscordEmbed[],
+    deferred: false,
+    modalShown: false,
+  };
+  return {
+    ...state,
+    user: { id: opts.userId ?? 'u1', username: opts.username ?? 'user1', displayName: opts.userDisplayName ?? null },
+    member: opts.memberDisplayName === undefined ? null : { displayName: opts.memberDisplayName },
+    fields: opts.fields ? { getTextInputValue: (id: string) => opts.fields![id] ?? '' } : undefined,
+    options: opts.options ? { getString: (name: string) => opts.options![name] ?? null } : undefined,
+    async reply(o) {
+      if (o.content !== undefined) this.replies.push(o.content);
+      if (o.embeds) this.replyEmbeds.push(...o.embeds);
+    },
+    async editReply(o) {
+      if (o.content !== undefined) this.edits.push(o.content);
+      if (o.embeds) this.editEmbeds.push(...o.embeds);
+    },
+    async deferReply() {
+      this.deferred = true;
+    },
+    async showModal() {
+      this.modalShown = true;
+    },
+  } as FakeInteraction;
+}
+
+describe('normalizePem', () => {
+  it('accepts a real multiline PEM', () => {
+    expect(normalizePem(VALID_PEM)).toBe(VALID_PEM);
+  });
+
+  it('converts literal \\n escapes to newlines and trims', () => {
+    const escaped = '  -----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----  ';
+    const out = normalizePem(escaped);
+    expect(out).toBe('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----');
+    expect(out.includes('\\n')).toBe(false);
+  });
+
+  it('rejects text without a PRIVATE KEY header', () => {
+    expect(() => normalizePem('just some text')).toThrow();
+    expect(() => normalizePem('')).toThrow();
+  });
+});
+
+describe('disambiguateName', () => {
+  it('returns the base name when free', () => {
+    expect(disambiguateName('Alice', new Set())).toBe('Alice');
+  });
+
+  it('appends a numeric suffix on collision', () => {
+    expect(disambiguateName('Alice', new Set(['Alice']))).toBe('Alice (2)');
+    expect(disambiguateName('Alice', new Set(['Alice', 'Alice (2)']))).toBe('Alice (3)');
+  });
+
+  it('falls back to Player for a blank name', () => {
+    expect(disambiguateName('   ', new Set())).toBe('Player');
+  });
+});
+
+describe('handleRegisterCommand', () => {
+  it('shows the modal', async () => {
+    const i = fakeInteraction();
+    await handleRegisterCommand(i);
+    expect(i.modalShown).toBe(true);
+  });
+});
+
+describe('handleRegisterModal', () => {
+  const deps = (overrides: Partial<BotDeps> = {}): BotDeps => ({
+    restBase: 'http://kalshi.test',
+    controller: fakeController(),
+    validate: vi.fn(async () => {}),
+    ...overrides,
+  });
+
+  it('registers on the happy path and announces the join', async () => {
+    const controller = fakeController({ register: vi.fn(async () => 'Bob') });
+    const validate = vi.fn(async () => {});
+    const i = fakeInteraction({
+      fields: { api_key_id: 'key-1', private_key: VALID_PEM },
+      memberDisplayName: 'Bobby',
+    });
+    await handleRegisterModal(i, deps({ controller, validate }));
+
+    expect(i.deferred).toBe(true);
+    expect(validate).toHaveBeenCalledWith({ restBase: 'http://kalshi.test', apiKeyId: 'key-1', privateKeyPem: VALID_PEM });
+    expect(controller.register).toHaveBeenCalledWith({
+      discordUserId: 'u1',
+      desiredName: 'Bobby',
+      apiKeyId: 'key-1',
+      privateKeyPem: VALID_PEM,
+    });
+    expect(controller.announce).toHaveBeenCalledWith('Bob joined the tracker');
+    expect(i.edits.at(-1)).toContain("registered as Bob");
+  });
+
+  it('rejects an invalid PEM without echoing it or validating', async () => {
+    const controller = fakeController();
+    const validate = vi.fn(async () => {});
+    const i = fakeInteraction({ fields: { api_key_id: 'key-1', private_key: 'not a key' } });
+    await handleRegisterModal(i, deps({ controller, validate }));
+
+    expect(validate).not.toHaveBeenCalled();
+    expect(controller.register).not.toHaveBeenCalled();
+    const msg = i.edits.at(-1)!;
+    expect(msg.toLowerCase()).toContain('private key');
+    expect(msg).not.toContain('not a key');
+  });
+
+  it('rejects credentials that fail Kalshi validation', async () => {
+    const controller = fakeController();
+    const validate = vi.fn(async () => {
+      throw new Error('401 unauthorized');
+    });
+    const i = fakeInteraction({ fields: { api_key_id: 'bad', private_key: VALID_PEM } });
+    await handleRegisterModal(i, deps({ controller, validate }));
+
+    expect(validate).toHaveBeenCalled();
+    expect(controller.register).not.toHaveBeenCalled();
+    const msg = i.edits.at(-1)!;
+    expect(msg).toContain('Kalshi');
+    expect(msg).not.toContain(VALID_PEM);
+  });
+
+  it('requires an API key id', async () => {
+    const controller = fakeController();
+    const i = fakeInteraction({ fields: { api_key_id: '   ', private_key: VALID_PEM } });
+    await handleRegisterModal(i, deps({ controller }));
+    expect(controller.register).not.toHaveBeenCalled();
+    expect(i.edits.at(-1)).toContain('API Key ID is required');
+  });
+});
+
+describe('handleUnregister', () => {
+  it('confirms removal and announces the departure', async () => {
+    const controller = fakeController({ unregister: vi.fn(async () => 'Carol') });
+    const i = fakeInteraction({ userId: 'u9' });
+    await handleUnregister(i, { restBase: 'x', controller });
+    expect(controller.unregister).toHaveBeenCalledWith('u9');
+    expect(i.replies.at(-1)).toContain('Unregistered');
+    expect(controller.announce).toHaveBeenCalledWith('Carol left the tracker');
+  });
+
+  it('handles an unknown (never-registered) user', async () => {
+    const controller = fakeController({ unregister: vi.fn(async () => null) });
+    const i = fakeInteraction();
+    await handleUnregister(i, { restBase: 'x', controller });
+    expect(i.replies.at(-1)).toContain("not registered");
+    expect(controller.announce).not.toHaveBeenCalled();
+  });
+});
+
+describe('handleSync', () => {
+  it('imports active bets for a registered caller and reports the count', async () => {
+    const controller = fakeController({ sync: vi.fn(async () => ({ name: 'Alice', imported: 2 })) });
+    const i = fakeInteraction({ userId: 'u1' });
+    await handleSync(i, { restBase: 'x', controller });
+    expect(i.deferred).toBe(true);
+    expect(controller.sync).toHaveBeenCalledWith('u1');
+    expect(i.edits.at(-1)).toContain('2');
+  });
+
+  it('reports when there are no untracked active bets', async () => {
+    const controller = fakeController({ sync: vi.fn(async () => ({ name: 'Alice', imported: 0 })) });
+    const i = fakeInteraction();
+    await handleSync(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)!.toLowerCase()).toContain('no untracked active bets found');
+  });
+
+  it('rejects an unregistered caller', async () => {
+    const controller = fakeController({ sync: vi.fn(async () => null) });
+    const i = fakeInteraction();
+    await handleSync(i, { restBase: 'x', controller });
+    expect(controller.sync).toHaveBeenCalled();
+    expect(i.edits.at(-1)!.toLowerCase()).toContain('register');
+  });
+});
+
+describe('handleLeaderboard', () => {
+  it('posts the leaderboard and confirms ephemerally', async () => {
+    const controller = fakeController();
+    const i = fakeInteraction();
+    await handleLeaderboard(i, { restBase: 'x', controller });
+    expect(controller.postLeaderboardNow).toHaveBeenCalled();
+    expect(i.replies.at(-1)).toContain('Posted');
+  });
+});
+
+describe('handleStatus', () => {
+  it('lists tracked users with connectivity and source', async () => {
+    const controller = fakeController({
+      statusList: vi.fn(() => [
+        { name: 'Alice', source: 'env', connected: true },
+        { name: 'Bob', source: 'registered', connected: false },
+      ]),
+    });
+    const i = fakeInteraction();
+    await handleStatus(i, { restBase: 'x', controller });
+    const msg = i.replies.at(-1)!;
+    expect(msg).toContain('Alice (env): connected');
+    expect(msg).toContain('Bob (registered): disconnected');
+  });
+
+  it('shows a friendly message when nobody is tracked', async () => {
+    const controller = fakeController({ statusList: vi.fn(() => []) });
+    const i = fakeInteraction();
+    await handleStatus(i, { restBase: 'x', controller });
+    expect(i.replies.at(-1)).toContain('No users are being tracked');
+  });
+});
+
+describe('handleBets', () => {
+  it("defaults to the caller (no user option) and shows their bets embed", async () => {
+    const embed = { embeds: [{ title: "Alice's tracked bets", description: 'body' }] };
+    const controller = fakeController({ listBets: vi.fn(async () => ({ name: 'Alice', embed })) });
+    const i = fakeInteraction({ userId: 'u1' });
+    await handleBets(i, { restBase: 'x', controller });
+    expect(i.deferred).toBe(true);
+    expect(controller.listBets).toHaveBeenCalledWith({ discordUserId: 'u1', name: undefined });
+    expect(i.editEmbeds.at(-1)!.title).toBe("Alice's tracked bets");
+  });
+
+  it('passes an explicit (trimmed) user option through', async () => {
+    const embed = { embeds: [{ title: "Bob's tracked bets" }] };
+    const controller = fakeController({ listBets: vi.fn(async () => ({ name: 'Bob', embed })) });
+    const i = fakeInteraction({ options: { user: '  Bob  ' } });
+    await handleBets(i, { restBase: 'x', controller });
+    expect(controller.listBets).toHaveBeenCalledWith({ discordUserId: 'u1', name: 'Bob' });
+    expect(i.editEmbeds.at(-1)!.title).toBe("Bob's tracked bets");
+  });
+
+  it('relays the guidance message for an unregistered caller with no name', async () => {
+    const controller = fakeController({
+      listBets: vi.fn(async () => ({ error: 'Pass a name (e.g. `/bets user:Alice`) or use `/register` to link your Kalshi account.' })),
+    });
+    const i = fakeInteraction();
+    await handleBets(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)!.toLowerCase()).toContain('register');
+    expect(i.editEmbeds).toHaveLength(0);
+  });
+
+  it('reports the empty case without an embed', async () => {
+    const controller = fakeController({ listBets: vi.fn(async () => ({ name: 'Alice', empty: true as const })) });
+    const i = fakeInteraction();
+    await handleBets(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)!.toLowerCase()).toContain('no tracked bets yet for alice');
+    expect(i.editEmbeds).toHaveLength(0);
+  });
+
+  it('relays the not-found error for an unknown name', async () => {
+    const controller = fakeController({ listBets: vi.fn(async () => ({ error: 'No tracked bets found for Zed.' })) });
+    const i = fakeInteraction({ options: { user: 'Zed' } });
+    await handleBets(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)).toContain('No tracked bets found for Zed');
+  });
+});

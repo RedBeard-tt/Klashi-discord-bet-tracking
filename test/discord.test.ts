@@ -1,0 +1,326 @@
+import { describe, expect, it } from 'vitest';
+import { embedSize, importSummaryEmbed, leaderboardEmbed, newBetEmbed, opsAlertEmbed, parseComboLegs, settlementEmbed, userBetsEmbed } from '../src/discord/embeds.js';
+import type { ImportedBet } from '../src/importPositions.js';
+import { DiscordPoster } from '../src/discord/poster.js';
+import type { BetRow, LeaderboardRow } from '../src/db/index.js';
+import type { MarketInfo } from '../src/classify/index.js';
+
+function bet(overrides: Partial<BetRow> = {}): BetRow {
+  return {
+    order_id: 'o1',
+    user_name: 'TJ',
+    market_ticker: 'KXNFLGAME-26SEP08-DET',
+    side: 'yes',
+    qty_cc: 1000,
+    open_qty_cc: 1000,
+    cost_micro: 7_500_000,
+    fees_micro: 70_000,
+    realized_pnl_micro: 0,
+    status: 'open',
+    first_fill_ts_ms: 1_700_000_000_000,
+    last_fill_ts_ms: 1_700_000_000_000,
+    posted_at: null,
+    settled_at: null,
+    created_at: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+const market: MarketInfo = {
+  marketTicker: 'KXNFLGAME-26SEP08-DET',
+  marketTitle: 'Will the Lions beat the Packers?',
+  eventTitle: 'Lions vs Packers',
+  sport: 'Football',
+  isSport: true,
+  source: 'tags',
+};
+
+const COMBO_TITLE =
+  'yes Reg Time: Both Teams To Score,yes Ousmane Dembele: 1+,no Goal Diff Reg Time: France wins by more than 1.5 goals';
+
+const comboMarket: MarketInfo = {
+  marketTicker: 'KXMVESPORTSMULTIGAMEEXTENDED-S20267165',
+  marketTitle: COMBO_TITLE,
+  eventTitle: 'Combo',
+  sport: 'Exotics',
+  isSport: true,
+  source: 'tags',
+};
+
+describe('parseComboLegs', () => {
+  it('splits the real production combo title into legs with sides and text', () => {
+    const legs = parseComboLegs(COMBO_TITLE);
+    expect(legs).toEqual([
+      { side: 'yes', text: 'Reg Time: Both Teams To Score' },
+      { side: 'yes', text: 'Ousmane Dembele: 1+' },
+      { side: 'no', text: 'Goal Diff Reg Time: France wins by more than 1.5 goals' },
+    ]);
+  });
+
+  it('returns null for a normal title that merely contains a comma', () => {
+    expect(parseComboLegs('Will X, Y happen?')).toBeNull();
+    expect(parseComboLegs('Lions vs Packers')).toBeNull();
+  });
+
+  it('merges an embedded comma back into the leg it belongs to', () => {
+    const legs = parseComboLegs('yes France wins, but only by 1,no Draw');
+    expect(legs).toEqual([
+      { side: 'yes', text: 'France wins, but only by 1' },
+      { side: 'no', text: 'Draw' },
+    ]);
+  });
+
+  it('requires at least two legs', () => {
+    expect(parseComboLegs('yes Only one leg')).toBeNull();
+    expect(parseComboLegs('yes One leg, with a comma')).toBeNull();
+  });
+
+  it('is case-insensitive on the yes/no prefix and preserves leg casing', () => {
+    const legs = parseComboLegs('YES Alpha Team,No Beta Team');
+    expect(legs).toEqual([
+      { side: 'yes', text: 'Alpha Team' },
+      { side: 'no', text: 'Beta Team' },
+    ]);
+  });
+});
+
+describe('newBetEmbed', () => {
+  it('titles the embed with the user and shows side, quantity, price, and stake', () => {
+    const msg = newBetEmbed(bet(), market);
+    const e = msg.embeds![0]!;
+    expect(e.title).toBe('TJ placed a bet');
+    expect(e.description).toContain('Will the Lions beat the Packers?');
+    expect(e.description).toContain('YES');
+    expect(e.description).toContain('10');
+    expect(e.description).toContain('75');
+    expect(e.fields!.find((f) => f.name === 'Stake')!.value).toBe('$7.57');
+    expect(e.fields!.find((f) => f.name === 'To win')!.value).toBe('+$2.50');
+    expect(embedSize(e)).toBeLessThanOrEqual(6000);
+  });
+
+  it('renders each combo leg on its own line with its own side', () => {
+    const e = newBetEmbed(bet({ market_ticker: comboMarket.marketTicker }), comboMarket).embeds![0]!;
+    const lines = e.description!.split('\n');
+    expect(lines[0]).toContain('Reg Time: Both Teams To Score');
+    expect(lines[1]).toContain('Ousmane Dembele: 1+');
+    expect(lines[2]).toContain('France wins by more than 1.5 goals');
+    expect(lines[2]).toContain('NO');
+    // the whole combo title is never dumped onto one line
+    expect(e.description).not.toContain(COMBO_TITLE);
+  });
+
+  it('never renders a Sport field', () => {
+    const e = newBetEmbed(bet(), market).embeds![0]!;
+    expect(e.fields!.some((f) => f.name === 'Sport')).toBe(false);
+    expect(JSON.stringify(e)).not.toContain('Football');
+  });
+
+  it('marks backfilled bets', () => {
+    const msg = newBetEmbed(bet(), market, { backfilled: true });
+    expect(msg.embeds![0]!.description).toContain('backfilled');
+  });
+
+  it('clips very long titles to the 256-char limit', () => {
+    const e = newBetEmbed(bet({ user_name: 'X'.repeat(500) }), market).embeds![0]!;
+    expect(e.title!.length).toBeLessThanOrEqual(256);
+  });
+});
+
+describe('settlementEmbed', () => {
+  it('shows the user, WIN outcome, net pnl, and no Sport field', () => {
+    const msg = settlementEmbed(bet({ status: 'settled_win', realized_pnl_micro: 2_500_000, open_qty_cc: 0 }), market);
+    const e = msg.embeds![0]!;
+    expect(e.title).toBe('TJ won +$2.43');
+    expect(e.fields!.find((f) => f.name === 'Net P&L')!.value).toBe('+$2.43');
+    expect(e.description).toContain('Will the Lions beat the Packers?');
+    expect(e.fields!.some((f) => f.name === 'Sport')).toBe(false);
+  });
+
+  it('shows LOSS with the loss amount and early-close marker', () => {
+    const e = settlementEmbed(bet({ status: 'closed_early_loss', realized_pnl_micro: -1_000_000 }), market).embeds![0]!;
+    expect(e.title).toContain('TJ lost');
+    expect(e.title).toContain('(closed early)');
+    expect(e.fields!.find((f) => f.name === 'Net P&L')!.value).toBe('-$1.07');
+  });
+
+  it('shows a push', () => {
+    const e = settlementEmbed(bet({ status: 'voided', fees_micro: 0, realized_pnl_micro: 0, open_qty_cc: 0 }), market).embeds![0]!;
+    expect(e.title).toBe('TJ pushed');
+  });
+
+  it('renders combo legs in the settlement description', () => {
+    const e = settlementEmbed(
+      bet({ market_ticker: comboMarket.marketTicker, status: 'settled_win', realized_pnl_micro: 2_500_000 }),
+      comboMarket,
+    ).embeds![0]!;
+    expect(e.description).toContain('Ousmane Dembele: 1+');
+    expect(e.description!.split('\n').length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('leaderboardEmbed', () => {
+  it('ranks users, shows records, and keeps an overall line', () => {
+    const rows: LeaderboardRow[] = [
+      { user_name: 'Alice', wins: 3, losses: 1, pushes: 2, net_micro: 5_000_000, bets: 6 },
+      { user_name: 'Bob', wins: 5, losses: 0, pushes: 0, net_micro: 500_000, bets: 5 },
+    ];
+    const e = leaderboardEmbed(rows).embeds![0]!;
+    expect(e.title).toContain('Leaderboard');
+    expect(e.fields).toHaveLength(2);
+    expect(e.fields![0]!.name).toContain('Alice');
+    expect(e.fields![0]!.value).toContain('3W');
+    expect(e.fields![0]!.value).toContain('(2P)');
+    expect(e.fields![0]!.value).toContain('+$5.00');
+    expect(e.fields![1]!.name).toContain('Bob');
+    expect(e.description).toContain('Overall');
+  });
+
+  it('caps at 25 fields with an overflow row and stays under limits for 30+ users', () => {
+    const rows: LeaderboardRow[] = Array.from({ length: 40 }, (_, i) => ({
+      user_name: `User ${i}`,
+      wins: i,
+      losses: 40 - i,
+      pushes: i % 3,
+      net_micro: (20 - i) * 1_000_000,
+      bets: 40,
+    }));
+    const e = leaderboardEmbed(rows).embeds![0]!;
+    expect(e.fields!.length).toBeLessThanOrEqual(25);
+    expect(e.fields![e.fields!.length - 1]!.name).toContain('more');
+    expect(embedSize(e)).toBeLessThanOrEqual(6000);
+    expect(e.description).toContain('Overall');
+  });
+
+  it('handles the empty leaderboard', () => {
+    const e = leaderboardEmbed([]).embeds![0]!;
+    expect(e.description).toBe('No settled bets yet.');
+    expect(e.fields).toHaveLength(0);
+  });
+});
+
+describe('importSummaryEmbed', () => {
+  it('renders one line per imported bet with side, title, quantity and cost', () => {
+    const imported: ImportedBet[] = [
+      { ticker: 'MKT-A', side: 'yes', qtyCc: 1_000, costMicro: 4_000_000 },
+      { ticker: 'MKT-B', side: 'no', qtyCc: 500, costMicro: 3_000_000 },
+    ];
+    const info = new Map<string, MarketInfo>([
+      ['MKT-A', { marketTicker: 'MKT-A', marketTitle: 'Will A happen?', sport: 'x', isSport: false, source: 'category' }],
+    ]);
+    const e = importSummaryEmbed('TJ', imported, info).embeds![0]!;
+    expect(e.title).toBe("TJ's active bets are now tracked");
+    const lines = e.description!.split('\n');
+    expect(lines[0]).toContain('Will A happen?');
+    expect(lines[0]).toContain('YES');
+    expect(lines[0]).toContain('$4.00');
+    expect(lines[1]).toContain('MKT-B'); // no metadata -> falls back to the ticker
+    expect(lines[1]).toContain('NO');
+    expect(lines[1]).toContain('$3.00');
+    expect(embedSize(e)).toBeLessThanOrEqual(6000);
+  });
+
+  it('clips a huge import list to the 4096-char description limit', () => {
+    const imported: ImportedBet[] = Array.from({ length: 500 }, (_, i) => ({
+      ticker: `MKT-${i}`,
+      side: 'yes' as const,
+      qtyCc: 100,
+      costMicro: 1_000_000,
+    }));
+    const e = importSummaryEmbed('TJ', imported, new Map()).embeds![0]!;
+    expect(e.description!.length).toBeLessThanOrEqual(4096);
+  });
+});
+
+describe('userBetsEmbed', () => {
+  it('renders active + settled sections with a totals line', () => {
+    const bets: BetRow[] = [
+      bet({ order_id: 'open-1', status: 'open', qty_cc: 1_000, open_qty_cc: 1_000, cost_micro: 7_500_000, fees_micro: 70_000 }),
+      bet({ order_id: 'won-1', status: 'settled_win', open_qty_cc: 0, realized_pnl_micro: 2_500_000, fees_micro: 70_000, market_ticker: 'MKT-B' }),
+      bet({ order_id: 'lost-1', status: 'settled_loss', open_qty_cc: 0, realized_pnl_micro: -1_000_000, fees_micro: 0, market_ticker: 'MKT-C' }),
+    ];
+    const info = new Map<string, MarketInfo>([[market.marketTicker, market]]);
+    const e = userBetsEmbed('TJ', bets, info).embeds![0]!;
+
+    expect(e.title).toBe("TJ's tracked bets");
+    expect(e.description).toContain('**1** active');
+    expect(e.description).toContain('$7.50 at stake');
+    expect(e.description).toContain('**2** settled');
+    expect(e.description).toContain('net +$1.43'); // (2.50-0.07) + (-1.00)
+    expect(e.description).toContain('**Active**');
+    expect(e.description).toContain('**Settled**');
+    expect(e.description).toContain('Will the Lions beat the Packers?'); // active title via metadata
+    expect(e.description).toContain('win +$2.50'); // 10 contracts payout minus $7.50 cost
+    expect(e.description).toContain('MKT-B'); // settled bet with no metadata falls back to ticker
+    expect(e.description).toContain('+$2.43');
+    expect(e.description).toContain('-$1.00');
+    expect(embedSize(e)).toBeLessThanOrEqual(6000);
+  });
+
+  it('clips a huge bet list to the 4096-char limit and notes the remainder', () => {
+    const bets: BetRow[] = Array.from({ length: 300 }, (_, i) =>
+      bet({ order_id: `o${i}`, status: 'open', market_ticker: `MKT-${i}` }),
+    );
+    const e = userBetsEmbed('TJ', bets, new Map()).embeds![0]!;
+    expect(e.description!.length).toBeLessThanOrEqual(4096);
+    expect(e.description).toContain('more');
+  });
+});
+
+describe('opsAlertEmbed', () => {
+  it('builds', () => {
+    expect(opsAlertEmbed('reconnected').embeds![0]!.description).toBe('reconnected');
+  });
+});
+
+describe('DiscordPoster', () => {
+  it('posts sequentially and returns the message id', async () => {
+    const calls: string[] = [];
+    const poster = new DiscordPoster({
+      botToken: 'secret-token',
+      channelId: '123456789012345678',
+      minGapMs: 0,
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        calls.push(String(init?.body));
+        return new Response(JSON.stringify({ id: `msg-${calls.length}` }), { status: 200 });
+      }) as typeof fetch,
+    });
+    const [a, b] = await Promise.all([poster.post({ content: 'one' }), poster.post({ content: 'two' })]);
+    expect(a).toBe('msg-1');
+    expect(b).toBe('msg-2');
+    expect(calls[0]).toContain('one');
+    expect(calls[1]).toContain('two');
+  });
+
+  it('honors 429 retry_after from the body and then succeeds', async () => {
+    let n = 0;
+    const poster = new DiscordPoster({
+      botToken: 't',
+      channelId: '123456789012345678',
+      minGapMs: 0,
+      fetchImpl: (async () => {
+        n++;
+        if (n === 1) return new Response(JSON.stringify({ retry_after: 0.01 }), { status: 429 });
+        return new Response(JSON.stringify({ id: 'ok' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(await poster.post({ content: 'x' })).toBe('ok');
+    expect(n).toBe(2);
+  });
+
+  it('gives up on hard 4xx without retrying and keeps the queue alive', async () => {
+    let n = 0;
+    const poster = new DiscordPoster({
+      botToken: 't',
+      channelId: '123456789012345678',
+      minGapMs: 0,
+      fetchImpl: (async () => {
+        n++;
+        if (n === 1) return new Response('forbidden', { status: 403 });
+        return new Response(JSON.stringify({ id: 'after-failure' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(await poster.post({ content: 'bad' })).toBeNull();
+    expect(await poster.post({ content: 'good' })).toBe('after-failure');
+    expect(n).toBe(2);
+  });
+});

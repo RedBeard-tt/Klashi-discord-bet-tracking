@@ -1,0 +1,145 @@
+import type { Database } from 'better-sqlite3';
+
+/** Ordered migrations; names recorded in schema_migrations. Never edit an applied one. */
+const MIGRATIONS: ReadonlyArray<{ name: string; sql: string }> = [
+  {
+    name: '001_initial',
+    sql: `
+CREATE TABLE meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE fills (
+  trade_id         TEXT PRIMARY KEY,
+  order_id         TEXT NOT NULL,
+  market_ticker    TEXT NOT NULL,
+  action           TEXT NOT NULL CHECK (action IN ('buy','sell')),
+  side             TEXT NOT NULL CHECK (side IN ('yes','no')),
+  count_cc         INTEGER NOT NULL,
+  yes_price_micro  INTEGER NOT NULL,
+  side_price_micro INTEGER NOT NULL,
+  fee_micro        INTEGER NOT NULL,
+  ts_ms            INTEGER NOT NULL,
+  source           TEXT NOT NULL CHECK (source IN ('ws','backfill')),
+  raw_json         TEXT NOT NULL,
+  created_at       INTEGER NOT NULL
+);
+CREATE INDEX idx_fills_order  ON fills(order_id);
+CREATE INDEX idx_fills_market ON fills(market_ticker, ts_ms);
+
+CREATE TABLE bets (
+  order_id           TEXT PRIMARY KEY,
+  market_ticker      TEXT NOT NULL,
+  side               TEXT NOT NULL CHECK (side IN ('yes','no')),
+  qty_cc             INTEGER NOT NULL,
+  open_qty_cc        INTEGER NOT NULL,
+  cost_micro         INTEGER NOT NULL,
+  fees_micro         INTEGER NOT NULL,
+  realized_pnl_micro INTEGER NOT NULL DEFAULT 0,
+  status             TEXT NOT NULL DEFAULT 'open' CHECK (status IN
+    ('open','settled_win','settled_loss','closed_early_win','closed_early_loss','voided')),
+  first_fill_ts_ms   INTEGER NOT NULL,
+  last_fill_ts_ms    INTEGER NOT NULL,
+  posted_at          INTEGER,
+  settled_at         INTEGER,
+  created_at         INTEGER NOT NULL
+);
+CREATE INDEX idx_bets_market_open ON bets(market_ticker, side, status);
+
+CREATE TABLE markets (
+  market_ticker TEXT PRIMARY KEY,
+  event_ticker  TEXT,
+  series_ticker TEXT,
+  market_title  TEXT,
+  event_title   TEXT,
+  series_title  TEXT,
+  category      TEXT,
+  tags_json     TEXT,
+  sport         TEXT NOT NULL,
+  is_sport      INTEGER NOT NULL,
+  sport_source  TEXT NOT NULL,
+  resolved_at   INTEGER NOT NULL
+);
+
+CREATE TABLE settlements (
+  ticker        TEXT NOT NULL,
+  settled_time  TEXT NOT NULL,
+  event_ticker  TEXT,
+  market_result TEXT NOT NULL,
+  value_micro   INTEGER,
+  revenue_micro INTEGER NOT NULL,
+  fee_micro     INTEGER NOT NULL,
+  raw_json      TEXT NOT NULL,
+  seen_at       INTEGER NOT NULL,
+  matched_bets  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (ticker, settled_time)
+);
+`,
+  },
+  {
+    name: '002_multi_user',
+    // Multi-user: tag fills/bets with the owning user and make the settlements
+    // idempotency key per user. Existing single-user rows default to 'Player 1'
+    // (matches the legacy config's default user name).
+    sql: `
+ALTER TABLE fills ADD COLUMN user_name TEXT NOT NULL DEFAULT 'Player 1';
+ALTER TABLE bets  ADD COLUMN user_name TEXT NOT NULL DEFAULT 'Player 1';
+
+-- SQLite cannot alter a primary key, so rebuild settlements with the per-user PK.
+ALTER TABLE settlements RENAME TO settlements_old;
+CREATE TABLE settlements (
+  user_name     TEXT NOT NULL,
+  ticker        TEXT NOT NULL,
+  settled_time  TEXT NOT NULL,
+  event_ticker  TEXT,
+  market_result TEXT NOT NULL,
+  value_micro   INTEGER,
+  revenue_micro INTEGER NOT NULL,
+  fee_micro     INTEGER NOT NULL,
+  raw_json      TEXT NOT NULL,
+  seen_at       INTEGER NOT NULL,
+  matched_bets  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_name, ticker, settled_time)
+);
+INSERT INTO settlements (user_name, ticker, settled_time, event_ticker, market_result,
+    value_micro, revenue_micro, fee_micro, raw_json, seen_at, matched_bets)
+  SELECT 'Player 1', ticker, settled_time, event_ticker, market_result,
+    value_micro, revenue_micro, fee_micro, raw_json, seen_at, matched_bets
+  FROM settlements_old;
+DROP TABLE settlements_old;
+
+CREATE INDEX idx_bets_user ON bets(user_name, status);
+`,
+  },
+  {
+    name: '003_registered_users',
+    // Self-service registration: users who register through Discord slash commands
+    // are stored here, keyed by their Discord user id. Credentials are plaintext on
+    // the private volume (same trust level as env-configured keys).
+    sql: `
+CREATE TABLE registered_users (
+  discord_user_id  TEXT PRIMARY KEY,
+  name             TEXT NOT NULL UNIQUE,
+  api_key_id       TEXT NOT NULL,
+  private_key_pem  TEXT NOT NULL,
+  registered_at    INTEGER NOT NULL
+);
+`,
+  },
+];
+
+export function migrate(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`);
+  const applied = new Set(
+    (db.prepare('SELECT name FROM schema_migrations').all() as { name: string }[]).map((r) => r.name),
+  );
+  const record = db.prepare('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)');
+  for (const m of MIGRATIONS) {
+    if (applied.has(m.name)) continue;
+    db.transaction(() => {
+      db.exec(m.sql);
+      record.run(m.name, Date.now());
+    })();
+  }
+}

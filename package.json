@@ -1,0 +1,37 @@
+{
+  "name": "kalshi-bet-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Personal Kalshi -> Discord bet tracker: posts fills, tracks settlements, per-sport leaderboard",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "leaderboard": "tsx src/cli/leaderboard.ts",
+    "probe:series": "tsx scripts/probe-series.ts",
+    "smoke:rest": "tsx scripts/smoke-rest.ts",
+    "smoke:ws": "tsx scripts/smoke-ws.ts",
+    "smoke:discord": "tsx scripts/smoke-discord.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "discord.js": "^14.26.4",
+    "dotenv": "^17.4.2",
+    "ws": "^8.21.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^26.1.0",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.23.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.10"
+  }
+}

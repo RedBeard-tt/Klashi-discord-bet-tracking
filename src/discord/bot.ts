@@ -1,0 +1,393 @@
+import {
+  ActionRowBuilder,
+  Client,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+  ModalBuilder,
+  SlashCommandBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  type ChatInputCommandInteraction,
+  type Interaction,
+  type ModalSubmitInteraction,
+} from 'discord.js';
+import { KalshiClient } from '../kalshi/client.js';
+import { log } from '../log.js';
+import type { DiscordEmbed, DiscordMessage } from './embeds.js';
+
+const MODAL_ID = 'register_modal';
+const FIELD_API_KEY = 'api_key_id';
+const FIELD_PRIVATE_KEY = 'private_key';
+
+/**
+ * The runtime the bot drives. Implemented by the orchestrator (src/index.ts).
+ * Everything credential-related is server-side here; the bot only handles the
+ * Discord interaction surface.
+ */
+export interface TrackerController {
+  /** Persist creds keyed by Discord id and (re)start the pipeline; returns final tracked name. */
+  register(input: {
+    discordUserId: string;
+    desiredName: string;
+    apiKeyId: string;
+    privateKeyPem: string;
+  }): Promise<string>;
+  /** Stop + delete by Discord id (history kept). Returns removed name, or null if not registered. */
+  unregister(discordUserId: string): Promise<string | null>;
+  /** Import the caller's pre-existing open positions. null if the caller is not registered. */
+  sync(discordUserId: string): Promise<{ name: string; imported: number } | null>;
+  /** Every tracked user (env + registered) with live listener connectivity. */
+  statusList(): { name: string; source: 'env' | 'registered'; connected: boolean }[];
+  /**
+   * Resolve the target user (explicit `name`, else the caller's registered name) and
+   * build their tracked-bets embed. Name resolution + classifier lookups live in the
+   * app so the bot handler stays thin. See {@link ListBetsResult}.
+   */
+  listBets(input: ListBetsInput): Promise<ListBetsResult>;
+  postLeaderboardNow(): Promise<void>;
+  /** Non-ephemeral channel notice via the existing DiscordPoster ops embed. */
+  announce(text: string): Promise<void>;
+}
+
+export interface ListBetsInput {
+  /** Discord id of the caller, used to default to their own registered name. */
+  discordUserId: string;
+  /** Optional explicit tracked display name (case-insensitive match). */
+  name?: string;
+}
+
+/**
+ * Result of {@link TrackerController.listBets}:
+ * - `{ name, embed }` — the user has tracked bets to show.
+ * - `{ name, empty: true }` — the user is known but has no tracked bets yet.
+ * - `{ error }` — an ephemeral guidance / not-found message to relay verbatim.
+ */
+export type ListBetsResult =
+  | { name: string; embed: DiscordMessage }
+  | { name: string; empty: true }
+  | { error: string };
+
+/** Validates submitted creds against Kalshi. Injectable so tests avoid the network. */
+export type CredentialValidator = (creds: {
+  restBase: string;
+  apiKeyId: string;
+  privateKeyPem: string;
+}) => Promise<void>;
+
+export interface BotDeps {
+  restBase: string;
+  controller: TrackerController;
+  validate?: CredentialValidator;
+}
+
+/**
+ * Thin view of a discord.js interaction the handlers depend on. Keeping the handlers
+ * over this interface (instead of the concrete interaction) makes them unit-testable
+ * with plain fakes and no live gateway.
+ */
+export interface ThinInteraction {
+  readonly user: { id: string; username: string; displayName?: string | null };
+  readonly member: { displayName?: string | null } | null;
+  readonly fields?: { getTextInputValue(customId: string): string };
+  /** Slash-command options (chat input commands only). */
+  readonly options?: { getString(name: string): string | null };
+  reply(opts: { content?: string; embeds?: DiscordEmbed[]; ephemeral?: boolean }): Promise<unknown>;
+  editReply(opts: { content?: string; embeds?: DiscordEmbed[] }): Promise<unknown>;
+  deferReply(opts: { ephemeral?: boolean }): Promise<unknown>;
+  showModal(modal: unknown): Promise<unknown>;
+}
+
+// ---- pure helpers (unit-tested directly) ----
+
+/**
+ * Normalize a pasted PEM: accept literal `\n` escapes (Railway-style), trim, and
+ * require a PRIVATE KEY header. Throws on anything that is not a PEM private key.
+ */
+export function normalizePem(raw: string): string {
+  const pem = (raw ?? '').replace(/\\n/g, '\n').trim();
+  if (!pem.includes('PRIVATE KEY')) {
+    throw new Error('input does not contain a PRIVATE KEY PEM block');
+  }
+  return pem;
+}
+
+/** Pick a tracker name that does not collide with any already-taken name. */
+export function disambiguateName(base: string, taken: Set<string>): string {
+  const clean = base.trim() || 'Player';
+  if (!taken.has(clean)) return clean;
+  for (let i = 2; ; i++) {
+    const candidate = `${clean} (${i})`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+function resolveDisplayName(i: ThinInteraction): string {
+  return i.member?.displayName || i.user.displayName || i.user.username;
+}
+
+const defaultValidate: CredentialValidator = async ({ restBase, apiKeyId, privateKeyPem }) => {
+  const client = new KalshiClient({ restBase, apiKeyId, privateKeyPem, maxRetries: 1 });
+  await client.getBalance();
+};
+
+// ---- command / modal builders ----
+
+export function slashCommands(): unknown[] {
+  return [
+    new SlashCommandBuilder().setName('register').setDescription('Register your Kalshi key so your bets post here'),
+    new SlashCommandBuilder().setName('unregister').setDescription('Stop tracking your bets and delete your stored key'),
+    new SlashCommandBuilder().setName('sync').setDescription('Import any active bets you already hold on Kalshi'),
+    new SlashCommandBuilder().setName('leaderboard').setDescription('Post the current leaderboard'),
+    new SlashCommandBuilder().setName('status').setDescription('Show who is being tracked and their connection status'),
+    new SlashCommandBuilder()
+      .setName('bets')
+      .setDescription('Privately show a user\u2019s tracked bets (defaults to you)')
+      .addStringOption((o) => o.setName('user').setDescription('Tracked display name (defaults to you)').setRequired(false)),
+  ].map((c) => c.toJSON());
+}
+
+export function buildRegisterModal(): ModalBuilder {
+  const apiKey = new TextInputBuilder()
+    .setCustomId(FIELD_API_KEY)
+    .setLabel('Kalshi API Key ID')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true);
+  const privateKey = new TextInputBuilder()
+    .setCustomId(FIELD_PRIVATE_KEY)
+    .setLabel('Kalshi Private Key (PEM)')
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true)
+    .setMaxLength(4000); // a 2048-bit PKCS#8 PEM fits comfortably
+  return new ModalBuilder()
+    .setCustomId(MODAL_ID)
+    .setTitle('Register your Kalshi key')
+    .addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(apiKey),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(privateKey),
+    );
+}
+
+// ---- interaction handlers (pure-ish; tested with fake interactions) ----
+
+/** `/register` -> present the modal (keys never travel as command options/messages). */
+export async function handleRegisterCommand(i: ThinInteraction): Promise<void> {
+  await i.showModal(buildRegisterModal());
+}
+
+export async function handleRegisterModal(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  await i.deferReply({ ephemeral: true });
+
+  const apiKeyId = (i.fields?.getTextInputValue(FIELD_API_KEY) ?? '').trim();
+  const rawPem = i.fields?.getTextInputValue(FIELD_PRIVATE_KEY) ?? '';
+
+  if (!apiKeyId) {
+    await i.editReply({ content: 'API Key ID is required.' });
+    return;
+  }
+
+  let privateKeyPem: string;
+  try {
+    privateKeyPem = normalizePem(rawPem);
+  } catch {
+    await i.editReply({
+      content: "That doesn't look like a private key. Paste the full PEM, including the BEGIN/END PRIVATE KEY lines.",
+    });
+    return;
+  }
+
+  const validate = deps.validate ?? defaultValidate;
+  try {
+    await validate({ restBase: deps.restBase, apiKeyId, privateKeyPem });
+  } catch (err) {
+    // Never echo the submitted key back.
+    log.warn('registration credential validation failed', { error: String(err) });
+    await i.editReply({
+      content: 'Could not authenticate those credentials with Kalshi. Double-check the API Key ID and private key, then try again.',
+    });
+    return;
+  }
+
+  const name = await deps.controller.register({
+    discordUserId: i.user.id,
+    desiredName: resolveDisplayName(i),
+    apiKeyId,
+    privateKeyPem,
+  });
+
+  await i.editReply({
+    content:
+      `You're registered as ${name} — your bets will post here. I've imported any active bets you ` +
+      `already held; run /sync anytime to re-check. Revoke anytime with /unregister.`,
+  });
+  await deps.controller.announce(`${name} joined the tracker`);
+}
+
+export async function handleSync(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  await i.deferReply({ ephemeral: true });
+  const result = await deps.controller.sync(i.user.id);
+  if (!result) {
+    await i.editReply({ content: 'Only registered users can sync. Use /register first.' });
+    return;
+  }
+  const msg =
+    result.imported === 0
+      ? 'Synced — no untracked active bets found.'
+      : `Synced — imported ${result.imported} active bet${result.imported === 1 ? '' : 's'}.`;
+  await i.editReply({ content: msg });
+}
+
+export async function handleUnregister(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  const name = await deps.controller.unregister(i.user.id);
+  if (!name) {
+    await i.reply({ content: "You're not registered, so there's nothing to remove.", ephemeral: true });
+    return;
+  }
+  await i.reply({
+    content: 'Unregistered. Your stored key was deleted; your past bets stay on the leaderboard.',
+    ephemeral: true,
+  });
+  await deps.controller.announce(`${name} left the tracker`);
+}
+
+export async function handleLeaderboard(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  await deps.controller.postLeaderboardNow();
+  await i.reply({ content: 'Posted the leaderboard.', ephemeral: true });
+}
+
+export async function handleStatus(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  const rows = deps.controller.statusList();
+  const body =
+    rows.length === 0
+      ? 'No users are being tracked yet. Use /register to add yourself.'
+      : rows
+          .map((r) => `- ${r.name} (${r.source}): ${r.connected ? 'connected' : 'disconnected'}`)
+          .join('\n');
+  await i.reply({ content: body, ephemeral: true });
+}
+
+/** `/bets [user]` -> ephemerally show the target user's tracked bets. */
+export async function handleBets(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  await i.deferReply({ ephemeral: true });
+  const name = i.options?.getString('user')?.trim() || undefined;
+  const result = await deps.controller.listBets({ discordUserId: i.user.id, name });
+  if ('error' in result) {
+    await i.editReply({ content: result.error });
+    return;
+  }
+  if ('empty' in result) {
+    await i.editReply({ content: `No tracked bets yet for ${result.name}.` });
+    return;
+  }
+  await i.editReply({ embeds: result.embed.embeds });
+}
+
+// ---- gateway wiring (not unit-tested; failures are non-fatal) ----
+
+function adapt(i: ChatInputCommandInteraction | ModalSubmitInteraction): ThinInteraction {
+  const memberDisplayName =
+    i.member && typeof (i.member as { displayName?: unknown }).displayName === 'string'
+      ? ((i.member as { displayName: string }).displayName)
+      : null;
+  return {
+    user: { id: i.user.id, username: i.user.username, displayName: i.user.displayName },
+    member: memberDisplayName === null ? null : { displayName: memberDisplayName },
+    fields: i.isModalSubmit() ? { getTextInputValue: (id: string) => i.fields.getTextInputValue(id) } : undefined,
+    options: i.isChatInputCommand() ? { getString: (name: string) => i.options.getString(name) } : undefined,
+    reply: (opts) =>
+      i.reply({ content: opts.content, embeds: opts.embeds as never, flags: opts.ephemeral ? MessageFlags.Ephemeral : undefined }),
+    editReply: (opts) => i.editReply({ content: opts.content, embeds: opts.embeds as never }),
+    deferReply: (opts) => i.deferReply({ flags: opts.ephemeral ? MessageFlags.Ephemeral : undefined }),
+    showModal: (modal) => (i as ChatInputCommandInteraction).showModal(modal as ModalBuilder),
+  };
+}
+
+export interface TrackerBotOptions {
+  botToken: string;
+  guildId?: string;
+  deps: BotDeps;
+  /** Injectable for tests; defaults to a real discord.js Client. */
+  clientFactory?: () => Client;
+}
+
+/**
+ * Logs into the Discord gateway and serves the slash commands. Everything here is
+ * best-effort: if login or command registration fails, we warn and carry on — bet
+ * posting runs over REST and does not need the gateway.
+ */
+export class TrackerBot {
+  private client: Client | null = null;
+
+  constructor(private readonly opts: TrackerBotOptions) {}
+
+  async start(): Promise<void> {
+    try {
+      const client = this.opts.clientFactory
+        ? this.opts.clientFactory()
+        : new Client({ intents: [GatewayIntentBits.Guilds] });
+      this.client = client;
+
+      client.once(Events.ClientReady, (ready) => {
+        void this.registerCommands(ready).catch((err) =>
+          log.warn('slash command registration failed; slash commands unavailable', { error: String(err) }),
+        );
+      });
+      client.on(Events.InteractionCreate, (interaction) =>
+        void this.route(interaction).catch((err) => log.error('interaction handler failed', { error: String(err) })),
+      );
+
+      await client.login(this.opts.botToken);
+      log.info('discord gateway connected');
+    } catch (err) {
+      log.warn('discord gateway login failed; slash commands unavailable (bet posting still works)', {
+        error: String(err),
+      });
+    }
+  }
+
+  async stop(): Promise<void> {
+    try {
+      await this.client?.destroy();
+    } catch {
+      /* already gone */
+    }
+    this.client = null;
+  }
+
+  private async registerCommands(client: Client<true>): Promise<void> {
+    const commands = slashCommands() as never;
+    // set(commands, guildId) scopes to a guild (instant); the two-arg overload needs
+    // a defined guildId, so the global path calls the single-arg form.
+    if (this.opts.guildId) {
+      await client.application.commands.set(commands, this.opts.guildId);
+    } else {
+      await client.application.commands.set(commands);
+    }
+    log.info('slash commands registered', { scope: this.opts.guildId ? 'guild' : 'global' });
+  }
+
+  private async route(interaction: Interaction): Promise<void> {
+    if (interaction.isChatInputCommand()) {
+      const thin = adapt(interaction);
+      switch (interaction.commandName) {
+        case 'register':
+          return handleRegisterCommand(thin);
+        case 'unregister':
+          return handleUnregister(thin, this.opts.deps);
+        case 'sync':
+          return handleSync(thin, this.opts.deps);
+        case 'leaderboard':
+          return handleLeaderboard(thin, this.opts.deps);
+        case 'status':
+          return handleStatus(thin, this.opts.deps);
+        case 'bets':
+          return handleBets(thin, this.opts.deps);
+        default:
+          return;
+      }
+    }
+    if (interaction.isModalSubmit() && interaction.customId === MODAL_ID) {
+      return handleRegisterModal(adapt(interaction), this.opts.deps);
+    }
+  }
+}

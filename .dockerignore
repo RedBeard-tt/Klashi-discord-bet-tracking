@@ -1,0 +1,12 @@
+node_modules
+dist
+data
+.env
+*.pem
+*.key
+*.db
+.cursor
+docs
+test
+scripts
+terminals
