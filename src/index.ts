@@ -361,6 +361,15 @@ class App implements TrackerController {
     });
     await this.manager.start({ name, apiKeyId: input.apiKeyId, privateKeyPem: input.privateKeyPem });
     log.info('user registered via discord', { user: name, replaced: Boolean(existing) });
+    // Always surface any currently-open positions to the whole channel on registration.
+    // Idempotent (deterministic import id + overlap guard), so this never double-posts
+    // when the pipeline's first-run init already imported. Non-fatal: an import hiccup
+    // must not fail the registration itself.
+    try {
+      await this.syncUser(name);
+    } catch (err) {
+      log.error('active-bet import on registration failed', { user: name, error: String(err) });
+    }
     return name;
   }
 
