@@ -153,6 +153,17 @@ describe('newBetEmbed', () => {
     }).embeds![0]!;
     expect(e.description!.match(/Over 7\.5 runs scored/g)).toHaveLength(1);
   });
+
+  it('does not use the YES subtitle when rendering a NO bet without noSubTitle', () => {
+    const e = newBetEmbed(bet({ side: 'no' }), {
+      ...market,
+      yesSubTitle: 'Over 7.5 runs scored',
+      noSubTitle: undefined,
+    }).embeds![0]!;
+    expect(e.description).toContain('NO');
+    expect(e.description).toContain('Will the Lions beat the Packers?');
+    expect(e.description).not.toContain('Over 7.5 runs scored');
+  });
 });
 
 describe('settlementEmbed', () => {

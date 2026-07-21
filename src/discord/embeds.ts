@@ -96,8 +96,8 @@ function marketQuestion(
   market: MarketInfo | undefined,
 ): string {
   const title = market?.marketTitle || market?.eventTitle || marketTicker;
-  const sideLine = side === 'yes' ? market?.yesSubTitle : market?.noSubTitle;
-  const line = sideLine || market?.yesSubTitle || market?.noSubTitle;
+  // Only the bet's own side subtitle — never fall back to the opposite side.
+  const line = side === 'yes' ? market?.yesSubTitle : market?.noSubTitle;
   if (!line) return title;
   if (title.toLowerCase().includes(line.toLowerCase())) return title;
   return `${title} ${DOT} ${line}`;
