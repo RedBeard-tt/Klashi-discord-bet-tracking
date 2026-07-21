@@ -124,6 +124,35 @@ describe('newBetEmbed', () => {
     const e = newBetEmbed(bet({ user_name: 'X'.repeat(500) }), market).embeds![0]!;
     expect(e.title!.length).toBeLessThanOrEqual(256);
   });
+
+  it('appends the Kalshi strike/line subtitle for totals markets', () => {
+    const totals: MarketInfo = {
+      marketTicker: 'KXMLBTOTAL-26JUL212005DETCHC-8',
+      marketTitle: 'Detroit vs Chicago C Total Runs?',
+      yesSubTitle: 'Over 7.5 runs scored',
+      noSubTitle: 'Over 7.5 runs scored',
+      eventTitle: 'Detroit at Chicago C',
+      sport: 'Baseball',
+      isSport: true,
+      source: 'tags',
+    };
+    const e = newBetEmbed(
+      bet({ market_ticker: totals.marketTicker, side: 'no' }),
+      totals,
+    ).embeds![0]!;
+    expect(e.description).toContain('Detroit vs Chicago C Total Runs?');
+    expect(e.description).toContain('Over 7.5 runs scored');
+    expect(e.description).toContain('NO');
+  });
+
+  it('does not duplicate the subtitle when it is already in the title', () => {
+    const e = newBetEmbed(bet(), {
+      ...market,
+      marketTitle: 'Will Over 7.5 runs scored win?',
+      yesSubTitle: 'Over 7.5 runs scored',
+    }).embeds![0]!;
+    expect(e.description!.match(/Over 7\.5 runs scored/g)).toHaveLength(1);
+  });
 });
 
 describe('settlementEmbed', () => {

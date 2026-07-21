@@ -85,8 +85,22 @@ export function parseComboLegs(title: string): { side: 'yes' | 'no'; text: strin
   return legs.map((l) => ({ side: l.side, text: l.text.trim() }));
 }
 
-function marketQuestion(bet: BetRow, market: MarketInfo | undefined): string {
-  return market?.marketTitle || market?.eventTitle || bet.market_ticker;
+/**
+ * Human-readable market label for a pick. Prefers the market question, then
+ * appends the side's Kalshi subtitle when it adds the strike/line (e.g. totals
+ * title "Detroit vs Chicago C Total Runs?" + "Over 7.5 runs scored").
+ */
+function marketQuestion(
+  side: 'yes' | 'no',
+  marketTicker: string,
+  market: MarketInfo | undefined,
+): string {
+  const title = market?.marketTitle || market?.eventTitle || marketTicker;
+  const sideLine = side === 'yes' ? market?.yesSubTitle : market?.noSubTitle;
+  const line = sideLine || market?.yesSubTitle || market?.noSubTitle;
+  if (!line) return title;
+  if (title.toLowerCase().includes(line.toLowerCase())) return title;
+  return `${title} ${DOT} ${line}`;
 }
 
 function pickLine(side: 'yes' | 'no', text: string): string {
@@ -104,7 +118,7 @@ function picksBlock(bet: BetRow, market: MarketInfo | undefined): { text: string
   if (legs) {
     return { text: legs.map((l) => pickLine(l.side, l.text)).join('\n'), combo: true };
   }
-  return { text: pickLine(bet.side, marketQuestion(bet, market)), combo: false };
+  return { text: pickLine(bet.side, marketQuestion(bet.side, bet.market_ticker, market)), combo: false };
 }
 
 export function newBetEmbed(bet: BetRow, market: MarketInfo | undefined, opts: { backfilled?: boolean } = {}): DiscordMessage {
@@ -227,7 +241,7 @@ export function importSummaryEmbed(
   const lines = imported.map((b) => {
     const emoji = b.side === 'yes' ? YES_EMOJI : NO_EMOJI;
     const info = marketInfoByTicker.get(b.ticker);
-    const title = info?.marketTitle || info?.eventTitle || b.ticker;
+    const title = marketQuestion(b.side, b.ticker, info);
     return `${emoji} **${b.side.toUpperCase()}** ${DOT} ${title} ${DOT} ${formatCc(b.qtyCc)} for ${formatMicroUsd(b.costMicro)}`;
   });
 
@@ -253,7 +267,7 @@ function activeBetLine(bet: BetRow, market: MarketInfo | undefined): string {
   // but on the still-open quantity only.
   const toWin = bet.open_qty_cc * WIN_PAYOUT_MICRO_PER_CC - openCost;
   return (
-    `${emoji} **${bet.side.toUpperCase()}** ${DOT} ${marketQuestion(bet, market)} ${DOT} ` +
+    `${emoji} **${bet.side.toUpperCase()}** ${DOT} ${marketQuestion(bet.side, bet.market_ticker, market)} ${DOT} ` +
     `${formatCc(bet.open_qty_cc)} ${DOT} ${formatMicroUsd(openCost)} ${DOT} win +${formatMicroUsd(toWin)}`
   );
 }
@@ -263,7 +277,7 @@ function settledBetLine(bet: BetRow, market: MarketInfo | undefined): string {
   const won = bet.status === 'settled_win' || bet.status === 'closed_early_win';
   const push = bet.status === 'voided';
   const marker = push ? PUSH_EMOJI : won ? WIN_EMOJI : LOSS_EMOJI;
-  return `${marker} ${marketQuestion(bet, market)} ${DOT} ${signedUsd(net)}`;
+  return `${marker} ${marketQuestion(bet.side, bet.market_ticker, market)} ${DOT} ${signedUsd(net)}`;
 }
 
 /**

@@ -127,6 +127,16 @@ CREATE TABLE registered_users (
 );
 `,
   },
+  {
+    name: '004_market_subtitles',
+    // Persist Kalshi yes/no subtitles (strike/line text) and clear the classification
+    // cache so existing tickers are re-fetched with the new fields.
+    sql: `
+ALTER TABLE markets ADD COLUMN yes_sub_title TEXT;
+ALTER TABLE markets ADD COLUMN no_sub_title TEXT;
+DELETE FROM markets;
+`,
+  },
 ];
 
 export function migrate(db: Database): void {

@@ -68,12 +68,23 @@ function memoryCache(): MarketCache & { store: Map<string, MarketInfo> } {
   };
 }
 
-function fakeClient(series: { ticker: string; title: string; category: string; tags: string[] | null }): KalshiClient {
+function fakeClient(
+  series: { ticker: string; title: string; category: string; tags: string[] | null },
+  marketFields: { title?: string; yes_sub_title?: string; no_sub_title?: string } = {},
+): KalshiClient {
   let calls = 0;
   return {
     getMarket: async (t: string) => {
       calls++;
-      return { market: { ticker: t, event_ticker: 'EVT-1', title: 'Market title' } };
+      return {
+        market: {
+          ticker: t,
+          event_ticker: 'EVT-1',
+          title: marketFields.title ?? 'Market title',
+          yes_sub_title: marketFields.yes_sub_title,
+          no_sub_title: marketFields.no_sub_title,
+        },
+      };
     },
     getEvent: async () => ({ event: { event_ticker: 'EVT-1', series_ticker: series.ticker, title: 'Event title' } }),
     getSeries: async () => ({ series }),
@@ -123,5 +134,25 @@ describe('Classifier', () => {
     const r = await clf.classifyMarket('KXWHATEVER-1');
     expect(r).toMatchObject({ sport: 'Other Sports', isSport: true, source: 'fallback' });
     expect(cache.store.size).toBe(0);
+  });
+
+  it('stores yes/no subtitles separately from the market title', async () => {
+    const cache = memoryCache();
+    const client = fakeClient(
+      { ticker: 'KXMLBTOTAL', title: 'MLB Total', category: 'Sports', tags: ['Baseball'] },
+      {
+        title: 'Detroit vs Chicago C Total Runs?',
+        yes_sub_title: 'Over 7.5 runs scored',
+        no_sub_title: 'Over 7.5 runs scored',
+      },
+    );
+    const clf = new Classifier(client, cache);
+    const r = await clf.classifyMarket('KXMLBTOTAL-26JUL212005DETCHC-8');
+    expect(r).toMatchObject({
+      marketTitle: 'Detroit vs Chicago C Total Runs?',
+      yesSubTitle: 'Over 7.5 runs scored',
+      noSubTitle: 'Over 7.5 runs scored',
+      sport: 'Baseball',
+    });
   });
 });

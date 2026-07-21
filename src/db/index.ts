@@ -149,6 +149,8 @@ export class BetTrackerDb implements MarketCache {
       eventTicker: (row.event_ticker as string | null) ?? undefined,
       seriesTicker: (row.series_ticker as string | null) ?? undefined,
       marketTitle: (row.market_title as string | null) ?? undefined,
+      yesSubTitle: (row.yes_sub_title as string | null) ?? undefined,
+      noSubTitle: (row.no_sub_title as string | null) ?? undefined,
       eventTitle: (row.event_title as string | null) ?? undefined,
       seriesTitle: (row.series_title as string | null) ?? undefined,
       category: (row.category as string | null) ?? undefined,
@@ -162,11 +164,14 @@ export class BetTrackerDb implements MarketCache {
   saveMarketInfo(info: MarketInfo): void {
     this.db
       .prepare(
-        `INSERT INTO markets (market_ticker, event_ticker, series_ticker, market_title, event_title, series_title,
-           category, tags_json, sport, is_sport, sport_source, resolved_at)
-         VALUES (@market_ticker, @event_ticker, @series_ticker, @market_title, @event_title, @series_title,
-           @category, @tags_json, @sport, @is_sport, @sport_source, @resolved_at)
+        `INSERT INTO markets (market_ticker, event_ticker, series_ticker, market_title, yes_sub_title, no_sub_title,
+           event_title, series_title, category, tags_json, sport, is_sport, sport_source, resolved_at)
+         VALUES (@market_ticker, @event_ticker, @series_ticker, @market_title, @yes_sub_title, @no_sub_title,
+           @event_title, @series_title, @category, @tags_json, @sport, @is_sport, @sport_source, @resolved_at)
          ON CONFLICT(market_ticker) DO UPDATE SET
+           market_title = excluded.market_title,
+           yes_sub_title = excluded.yes_sub_title, no_sub_title = excluded.no_sub_title,
+           event_title = excluded.event_title, series_title = excluded.series_title,
            sport = excluded.sport, is_sport = excluded.is_sport, sport_source = excluded.sport_source,
            tags_json = excluded.tags_json, resolved_at = excluded.resolved_at`,
       )
@@ -175,6 +180,8 @@ export class BetTrackerDb implements MarketCache {
         event_ticker: info.eventTicker ?? null,
         series_ticker: info.seriesTicker ?? null,
         market_title: info.marketTitle ?? null,
+        yes_sub_title: info.yesSubTitle ?? null,
+        no_sub_title: info.noSubTitle ?? null,
         event_title: info.eventTitle ?? null,
         series_title: info.seriesTitle ?? null,
         category: info.category ?? null,

@@ -28,6 +28,10 @@ export interface MarketInfo extends Classification {
   eventTicker?: string;
   seriesTicker?: string;
   marketTitle?: string;
+  /** Kalshi YES-side subtitle — often the strike/line (e.g. "Over 7.5 runs scored"). */
+  yesSubTitle?: string;
+  /** Kalshi NO-side subtitle — often the same strike text on sports markets. */
+  noSubTitle?: string;
   eventTitle?: string;
   seriesTitle?: string;
   category?: string;
@@ -99,7 +103,11 @@ export class Classifier {
       marketTicker,
       eventTicker: market.event_ticker,
       seriesTicker: event.series_ticker,
-      marketTitle: market.title ?? market.yes_sub_title ?? undefined,
+      // Keep title and side subtitles separate so embeds can show the question
+      // plus the strike/line (yes_sub_title is often "Over 7.5 runs scored").
+      marketTitle: market.title ?? undefined,
+      yesSubTitle: market.yes_sub_title ?? undefined,
+      noSubTitle: market.no_sub_title ?? undefined,
       eventTitle: event.title ?? undefined,
       seriesTitle: series.title,
       category,
