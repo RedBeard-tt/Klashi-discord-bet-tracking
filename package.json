@@ -6,15 +6,15 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "dev": "tsx src/index.ts",
+    "dev": "node --env-file=.env --import tsx src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js",
+    "start": "node --env-file=.env dist/index.js",
     "test": "vitest run",
-    "leaderboard": "tsx src/cli/leaderboard.ts",
-    "probe:series": "tsx scripts/probe-series.ts",
-    "smoke:rest": "tsx scripts/smoke-rest.ts",
-    "smoke:ws": "tsx scripts/smoke-ws.ts",
-    "smoke:discord": "tsx scripts/smoke-discord.ts"
+    "leaderboard": "node --env-file=.env --import tsx src/cli/leaderboard.ts",
+    "probe:series": "node --env-file=.env --import tsx scripts/probe-series.ts",
+    "smoke:rest": "node --env-file=.env --import tsx scripts/smoke-rest.ts",
+    "smoke:ws": "node --env-file=.env --import tsx scripts/smoke-ws.ts",
+    "smoke:discord": "node --env-file=.env --import tsx scripts/smoke-discord.ts"
   },
   "engines": {
     "node": ">=22"
@@ -22,7 +22,6 @@
   "dependencies": {
     "better-sqlite3": "^12.11.1",
     "discord.js": "^14.26.4",
-    "dotenv": "^17.4.2",
     "ws": "^8.21.0",
     "zod": "^4.4.3"
   },

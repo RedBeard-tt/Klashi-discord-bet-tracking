@@ -31,6 +31,10 @@ npm run smoke:discord    # posts a test embed to your channel
 npm run dev              # starts the tracker; look for "listening for fills"
 ```
 
+Local scripts load `.env` with Node's `--env-file` flag. On Railway, set the same
+variables in the service dashboard (or CLI); the container runs `node dist/index.js`
+without a `.env` file.
+
 ## Deploy to Railway
 
 Using the Railway CLI (`npm install -g @railway/cli`):

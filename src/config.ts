@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-import { config as loadDotenv } from 'dotenv';
 
 const ENDPOINTS = {
   prod: {
@@ -133,7 +132,6 @@ function loadUsers(env: NodeJS.ProcessEnv): UserConfig[] {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  loadDotenv();
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`).join('\n');

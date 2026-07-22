@@ -26,6 +26,9 @@ Copy-Item .env.example .env
 npm run build; npm test
 ```
 
+Local npm scripts load `.env` via Node's `--env-file` flag. Production (Railway/Docker)
+uses platform-injected environment variables instead — no `.env` file is required there.
+
 Run it:
 
 ```powershell
