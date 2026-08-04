@@ -106,4 +106,24 @@ describe('registered_users encryption at rest', () => {
     expect(got!.private_key_pem).toBe(plainPem);
     expect(db.getRegisteredUsers().map((u) => u.private_key_pem)).toContain(plainPem);
   });
+
+  it('encryptLegacyPlaintextKeys rewrites legacy plaintext and is idempotent', () => {
+    const key = randomBytes(32);
+    const db = new BetTrackerDb(':memory:', key);
+    const plainPem = '-----BEGIN PRIVATE KEY-----\nlegacy-unencrypted\n-----END PRIVATE KEY-----';
+    db.db
+      .prepare(
+        `INSERT INTO registered_users (discord_user_id, name, api_key_id, private_key_pem, registered_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run('999', 'Legacy', 'key-legacy', plainPem, 1);
+
+    expect(db.encryptLegacyPlaintextKeys()).toEqual({ migrated: 1, alreadyEncrypted: 0, skipped: 0 });
+    const raw = db.db.prepare('SELECT private_key_pem FROM registered_users WHERE discord_user_id = ?').get('999') as {
+      private_key_pem: string;
+    };
+    expect(raw.private_key_pem).not.toContain('PRIVATE KEY');
+    expect(db.getRegisteredUserByDiscordId('999')!.private_key_pem).toBe(plainPem);
+    expect(db.encryptLegacyPlaintextKeys()).toEqual({ migrated: 0, alreadyEncrypted: 1, skipped: 0 });
+  });
 });

@@ -91,11 +91,9 @@ open positions they already held (announced as one summary embed). Their private
 is encrypted with `ENCRYPTION_KEY` before it's written to the database.
 
 If you're upgrading a deployment that already has registered users from before
-`ENCRYPTION_KEY` existed, run `npm run migrate:encrypt-keys` once (locally, pointed at
-a copy of `data/bets.db`, or via `railway run`) to rewrite their stored keys as
-ciphertext. The app itself still starts and works without this — it falls back to
-reading old plaintext rows — but the migration is what actually removes the plaintext
-from disk. `/sync` re-checks
+`ENCRYPTION_KEY` existed, the app rewrites those plaintext rows to ciphertext
+automatically on boot (idempotent). You can also run `npm run migrate:encrypt-keys`
+locally against a DB copy. `/sync` re-checks
 for untracked active positions on demand; `/unregister` deletes their
 stored key and stops tracking (their history stays on the leaderboard); `/leaderboard`
 posts the board on demand; `/status` shows who is tracked and each listener's

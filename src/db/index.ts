@@ -497,20 +497,63 @@ export class BetTrackerDb implements MarketCache {
 
   /**
    * Decrypt a stored private_key_pem, falling back to treating the value as legacy
-   * plaintext (rows written before encryption-at-rest was added). This means startup
-   * never breaks on an un-migrated DB; run `npm run migrate:encrypt-keys` once to
-   * actually rewrite those rows as ciphertext.
+   * plaintext (rows written before encryption-at-rest was added). Startup calls
+   * {@link encryptLegacyPlaintextKeys} to rewrite those rows as ciphertext.
    */
   private decryptStoredPem(value: string): string {
     try {
       return decryptSecret(value, this.encryptionKey);
     } catch {
       if (value.includes('PRIVATE KEY')) {
-        log.warn('registered user has a plaintext (pre-encryption) stored key; run npm run migrate:encrypt-keys');
+        log.warn('registered user has a plaintext (pre-encryption) stored key; will encrypt on next migrate pass');
         return value;
       }
       throw new Error('stored private key is neither valid ciphertext nor a recognizable PEM');
     }
+  }
+
+  /**
+   * One-time (idempotent) rewrite of legacy plaintext private_key_pem rows to
+   * AES-GCM ciphertext under the current ENCRYPTION_KEY. Safe to call on every
+   * boot — already-encrypted rows are left untouched.
+   */
+  encryptLegacyPlaintextKeys(): { migrated: number; alreadyEncrypted: number; skipped: number } {
+    const rows = this.db.prepare('SELECT discord_user_id, name, private_key_pem FROM registered_users').all() as {
+      discord_user_id: string;
+      name: string;
+      private_key_pem: string;
+    }[];
+    let migrated = 0;
+    let alreadyEncrypted = 0;
+    let skipped = 0;
+    const update = this.db.prepare('UPDATE registered_users SET private_key_pem = ? WHERE discord_user_id = ?');
+
+    for (const row of rows) {
+      try {
+        decryptSecret(row.private_key_pem, this.encryptionKey);
+        alreadyEncrypted++;
+        continue;
+      } catch {
+        // not valid ciphertext under this key — try legacy plaintext
+      }
+
+      if (!row.private_key_pem.includes('PRIVATE KEY')) {
+        log.error('registered user key is neither ciphertext nor PEM; skipping', {
+          user: row.name,
+          discordUserId: row.discord_user_id,
+        });
+        skipped++;
+        continue;
+      }
+
+      update.run(encryptSecret(row.private_key_pem, this.encryptionKey), row.discord_user_id);
+      migrated++;
+    }
+
+    if (migrated > 0) {
+      log.info('encrypted legacy plaintext registered-user keys', { migrated, alreadyEncrypted, skipped });
+    }
+    return { migrated, alreadyEncrypted, skipped };
   }
 
   getRegisteredUsers(): RegisteredUser[] {

@@ -152,6 +152,8 @@ class App implements TrackerController {
 
   constructor(private readonly cfg: Config) {
     this.db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey);
+    // Rewrite any pre-encryption plaintext PEMs still on the volume (idempotent).
+    this.db.encryptLegacyPlaintextKeys();
     this.poster = new DiscordPoster({
       botToken: cfg.discordBotToken,
       channelId: cfg.discordChannelId,
