@@ -115,8 +115,9 @@ CREATE INDEX idx_bets_user ON bets(user_name, status);
   {
     name: '003_registered_users',
     // Self-service registration: users who register through Discord slash commands
-    // are stored here, keyed by their Discord user id. Credentials are plaintext on
-    // the private volume (same trust level as env-configured keys).
+    // are stored here, keyed by their Discord user id. private_key_pem is encrypted
+    // at rest with ENCRYPTION_KEY (see src/crypto.ts) - this was plaintext originally;
+    // run `npm run migrate:encrypt-keys` once on any DB created before that change.
     sql: `
 CREATE TABLE registered_users (
   discord_user_id  TEXT PRIMARY KEY,

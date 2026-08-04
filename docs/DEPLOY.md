@@ -18,6 +18,10 @@ guarantee (fills during any outage are backfilled and posted late, marked
    existed, re-invite it with that scope added.
 3. **Channel ID**: Discord -> User Settings -> Advanced -> enable Developer Mode,
    then right-click your channel -> Copy Channel ID.
+4. **Encryption key**: generate a value for `ENCRYPTION_KEY` with `openssl rand -base64
+   32` (or PowerShell: `[Convert]::ToBase64String((1..32|%{Get-Random -Max 256}))`).
+   This encrypts anyone's key at rest if they use `/register` — store it as a Railway
+   variable, separate from the volume/backups.
 
 ## Verify locally first (Windows PowerShell)
 
@@ -64,6 +68,7 @@ per-user rows for each user (`USER_1_*`, `USER_2_*`, ...).
 | `USER_<n>_NAME` | display name for user _n_ (must be unique) |
 | `USER_<n>_KALSHI_API_KEY_ID` | user _n_'s key UUID (also the anchor that marks the block present) |
 | `USER_<n>_KALSHI_PRIVATE_KEY` | full PEM contents of user _n_'s .key file (paste as multiline, or with `\n` escapes) |
+| `ENCRYPTION_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts `/register`-submitted keys at rest. Keep it out of the volume/backups. |
 | `DISCORD_BOT_TOKEN` | bot token |
 | `DISCORD_CHANNEL_ID` | channel snowflake |
 | `DISCORD_GUILD_ID` | _(optional)_ your server's snowflake; set it so slash commands appear **instantly** in that guild. Left unset, commands register globally and can take up to ~1 hour to propagate. |
@@ -82,7 +87,15 @@ single-user vars (`KALSHI_API_KEY_ID` + `KALSHI_PRIVATE_KEY`/`_PATH`, optional
 Once deployed, invite each participant to run `/register` in the channel: it opens a
 private modal for their Kalshi API Key ID and PEM private key, validates them against
 Kalshi, and starts tracking their bets from that moment on — including importing any
-open positions they already held (announced as one summary embed). `/sync` re-checks
+open positions they already held (announced as one summary embed). Their private key
+is encrypted with `ENCRYPTION_KEY` before it's written to the database.
+
+If you're upgrading a deployment that already has registered users from before
+`ENCRYPTION_KEY` existed, run `npm run migrate:encrypt-keys` once (locally, pointed at
+a copy of `data/bets.db`, or via `railway run`) to rewrite their stored keys as
+ciphertext. The app itself still starts and works without this — it falls back to
+reading old plaintext rows — but the migration is what actually removes the plaintext
+from disk. `/sync` re-checks
 for untracked active positions on demand; `/unregister` deletes their
 stored key and stops tracking (their history stays on the leaderboard); `/leaderboard`
 posts the board on demand; `/status` shows who is tracked and each listener's

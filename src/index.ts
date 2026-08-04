@@ -151,7 +151,7 @@ class App implements TrackerController {
   private readonly backfilledOrders = new Set<string>();
 
   constructor(private readonly cfg: Config) {
-    this.db = new BetTrackerDb(cfg.dbPath);
+    this.db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey);
     this.poster = new DiscordPoster({
       botToken: cfg.discordBotToken,
       channelId: cfg.discordChannelId,

@@ -154,8 +154,11 @@ per-user PK (SQLite cannot alter a PK, so it creates a new table, copies rows ta
 `user_name = 'Player 1'`, drops the old one, and renames), and adds `idx_bets_user`.
 `003_registered_users` adds a `registered_users` table (`discord_user_id` PK, unique
 `name`, `api_key_id`, `private_key_pem`, `registered_at`) for self-service Discord
-registration. Registered users' Kalshi private keys are stored in plaintext in SQLite
-on the private volume, which is the same trust level as the env-var-configured keys.
+registration. `private_key_pem` is encrypted at rest (AES-256-GCM, see `src/crypto.ts`)
+under `ENCRYPTION_KEY`, an env var deliberately kept separate from the SQLite volume so
+that copying the DB file alone does not expose anyone's Kalshi key. Reads fall back to
+treating an un-decryptable-but-PEM-shaped value as legacy plaintext (rows written
+before this existed); `npm run migrate:encrypt-keys` rewrites those in place.
 
 ## 5. Bet lifecycle
 

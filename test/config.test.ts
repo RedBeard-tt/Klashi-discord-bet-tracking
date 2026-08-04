@@ -1,6 +1,8 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
+
+const validEncryptionKey = randomBytes(32).toString('base64');
 
 const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
   type: 'pkcs8',
@@ -17,6 +19,7 @@ function baseEnv(): NodeJS.ProcessEnv {
   return {
     DISCORD_BOT_TOKEN: 'bot-token',
     DISCORD_CHANNEL_ID: '123456789012345678',
+    ENCRYPTION_KEY: validEncryptionKey,
   };
 }
 
@@ -126,5 +129,25 @@ describe('loadConfig multi-user', () => {
 
   it('rejects a malformed DISCORD_GUILD_ID', () => {
     expect(() => loadConfig({ ...baseEnv(), DISCORD_GUILD_ID: 'not-a-snowflake' })).toThrow(/DISCORD_GUILD_ID/);
+  });
+});
+
+describe('loadConfig ENCRYPTION_KEY', () => {
+  it('parses a valid base64 32-byte key into a 32-byte Buffer', () => {
+    const cfg = loadConfig(baseEnv());
+    expect(cfg.encryptionKey).toBeInstanceOf(Buffer);
+    expect(cfg.encryptionKey.length).toBe(32);
+  });
+
+  it('rejects a missing ENCRYPTION_KEY', () => {
+    const env = baseEnv();
+    delete env.ENCRYPTION_KEY;
+    expect(() => loadConfig(env)).toThrow(/ENCRYPTION_KEY/);
+  });
+
+  it('rejects a key that does not decode to 32 bytes', () => {
+    expect(() => loadConfig({ ...baseEnv(), ENCRYPTION_KEY: Buffer.from('too short').toString('base64') })).toThrow(
+      /ENCRYPTION_KEY must decode to exactly 32 bytes/,
+    );
   });
 });

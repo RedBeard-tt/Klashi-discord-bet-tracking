@@ -6,7 +6,7 @@
  * depend on dist; this file skips itself if dist is missing).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -158,6 +158,7 @@ describe.skipIf(!distExists)('end-to-end (mocked Kalshi + Discord)', () => {
         KALSHI_PRIVATE_KEY_PATH: '',
         DISCORD_BOT_TOKEN: 'e2e-bot-token',
         DISCORD_CHANNEL_ID: '123456789012345678',
+        ENCRYPTION_KEY: randomBytes(32).toString('base64'),
         DISCORD_GATEWAY_ENABLED: 'false', // no live gateway in the e2e; app runs REST-only
         DISCORD_GUILD_ID: '',
         KALSHI_REST_BASE: `http://127.0.0.1:${restPort}/trade-api/v2`,

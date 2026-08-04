@@ -8,7 +8,7 @@ import { KalshiClient } from '../src/kalshi/client.js';
 import { BetTrackerDb } from '../src/db/index.js';
 
 const cfg = loadConfig();
-const db = new BetTrackerDb(cfg.dbPath);
+const db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey);
 
 const users: { name: string; apiKeyId: string; privateKeyPem: string }[] = [
   ...cfg.users.map((u) => ({ name: u.name, apiKeyId: u.apiKeyId, privateKeyPem: u.privateKeyPem })),

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import { parseEncryptionKey } from './crypto.js';
 
 const ENDPOINTS = {
   prod: {
@@ -36,6 +37,10 @@ const envSchema = z.object({
   DB_PATH: z.string().default('data/bets.db'),
   RECONCILE_INTERVAL_SEC: z.coerce.number().int().positive().default(300),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  // Encrypts private_key_pem at rest for Discord-registered users (migration 003).
+  // 32 random bytes, base64-encoded: openssl rand -base64 32. Keep this OUT of the
+  // SQLite volume/backup - the whole point is that DB access alone isn't enough.
+  ENCRYPTION_KEY: z.string().min(1, 'ENCRYPTION_KEY is required. Generate one with: openssl rand -base64 32'),
 });
 
 export interface UserConfig {
@@ -57,6 +62,7 @@ export interface Config {
   dbPath: string;
   reconcileIntervalSec: number;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
+  encryptionKey: Buffer;
 }
 
 /** Resolve a private key from either inline PEM contents or a file path. */
@@ -155,5 +161,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dbPath: e.DB_PATH,
     reconcileIntervalSec: e.RECONCILE_INTERVAL_SEC,
     logLevel: e.LOG_LEVEL,
+    encryptionKey: parseEncryptionKey(e.ENCRYPTION_KEY),
   };
 }

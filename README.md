@@ -16,6 +16,8 @@ per-sport leaderboard.
   and **Send Messages** in the target channel
 - The target channel ID (Discord: Settings -> Advanced -> Developer Mode, then
   right-click channel -> Copy Channel ID)
+- An `ENCRYPTION_KEY` (32 random bytes, base64 — `openssl rand -base64 32`), used to
+  encrypt at rest the Kalshi keys anyone submits via `/register`
 
 ## Local setup (Windows PowerShell)
 

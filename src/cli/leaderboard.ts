@@ -6,7 +6,7 @@ import { LeaderboardService, computeLeaderboard } from '../leaderboard.js';
 import { formatMicroUsd } from '../money.js';
 
 const cfg = loadConfig();
-const db = new BetTrackerDb(cfg.dbPath);
+const db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey);
 const rows = computeLeaderboard(db);
 
 console.log('Current leaderboard:');

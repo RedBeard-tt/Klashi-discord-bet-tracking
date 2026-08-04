@@ -1,11 +1,13 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import DatabaseCtor, { type Database } from 'better-sqlite3';
 import { migrate } from './migrations.js';
 import { CC_PER_CONTRACT, MICRO_PER_CENT, proportionalShare } from '../money.js';
 import type { MarketCache, MarketInfo } from '../classify/index.js';
 import type { NormalizedFill, RestSettlement } from '../kalshi/types.js';
 import { centsToMicro, parseDollarsToMicro } from '../money.js';
+import { decryptSecret, encryptSecret } from '../crypto.js';
 import { log } from '../log.js';
 
 export type BetStatus =
@@ -86,14 +88,23 @@ function proceedsMicro(pricePerContractMicro: number, qtyCc: number): number {
 
 export class BetTrackerDb implements MarketCache {
   readonly db: Database;
+  private readonly encryptionKey: Buffer;
 
-  constructor(path: string) {
+  /**
+   * `encryptionKey` encrypts registered_users.private_key_pem at rest (see
+   * src/crypto.ts). Production callers must pass `cfg.encryptionKey` so reads and
+   * writes use the same key across process restarts; it defaults to a fresh random
+   * key so tests and throwaway scripts that never inspect raw SQLite bytes don't need
+   * to supply one.
+   */
+  constructor(path: string, encryptionKey: Buffer = randomBytes(32)) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseCtor(path);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = NORMAL');
     this.db.pragma('foreign_keys = ON');
     migrate(this.db);
+    this.encryptionKey = encryptionKey;
   }
 
   close(): void {
@@ -484,14 +495,35 @@ export class BetTrackerDb implements MarketCache {
 
   // ---------- registered users (self-service Discord registration) ----------
 
+  /**
+   * Decrypt a stored private_key_pem, falling back to treating the value as legacy
+   * plaintext (rows written before encryption-at-rest was added). This means startup
+   * never breaks on an un-migrated DB; run `npm run migrate:encrypt-keys` once to
+   * actually rewrite those rows as ciphertext.
+   */
+  private decryptStoredPem(value: string): string {
+    try {
+      return decryptSecret(value, this.encryptionKey);
+    } catch {
+      if (value.includes('PRIVATE KEY')) {
+        log.warn('registered user has a plaintext (pre-encryption) stored key; run npm run migrate:encrypt-keys');
+        return value;
+      }
+      throw new Error('stored private key is neither valid ciphertext nor a recognizable PEM');
+    }
+  }
+
   getRegisteredUsers(): RegisteredUser[] {
-    return this.db.prepare('SELECT * FROM registered_users ORDER BY registered_at').all() as RegisteredUser[];
+    const rows = this.db.prepare('SELECT * FROM registered_users ORDER BY registered_at').all() as RegisteredUser[];
+    return rows.map((r) => ({ ...r, private_key_pem: this.decryptStoredPem(r.private_key_pem) }));
   }
 
   getRegisteredUserByDiscordId(discordUserId: string): RegisteredUser | undefined {
-    return this.db.prepare('SELECT * FROM registered_users WHERE discord_user_id = ?').get(discordUserId) as
+    const row = this.db.prepare('SELECT * FROM registered_users WHERE discord_user_id = ?').get(discordUserId) as
       | RegisteredUser
       | undefined;
+    if (!row) return undefined;
+    return { ...row, private_key_pem: this.decryptStoredPem(row.private_key_pem) };
   }
 
   upsertRegisteredUser(user: RegisteredUser): void {
@@ -503,7 +535,7 @@ export class BetTrackerDb implements MarketCache {
            name = excluded.name, api_key_id = excluded.api_key_id,
            private_key_pem = excluded.private_key_pem, registered_at = excluded.registered_at`,
       )
-      .run(user);
+      .run({ ...user, private_key_pem: encryptSecret(user.private_key_pem, this.encryptionKey) });
   }
 
   deleteRegisteredUser(discordUserId: string): boolean {
