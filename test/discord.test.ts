@@ -109,6 +109,45 @@ describe('newBetEmbed', () => {
     expect(e.description).not.toContain(COMBO_TITLE);
   });
 
+  it('renders structured mve_selected_legs when the packed title is missing', () => {
+    const mve: MarketInfo = {
+      marketTicker: 'KXMVECROSSCATEGORY-SHARD1-S2026BFDD91B00CC-78A431F5CD7',
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      comboLegs: [
+        { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
+        { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
+        { side: 'yes', text: 'Chiefs win', marketTicker: 'KXLEG-C' },
+        { side: 'yes', text: 'Both teams to score', marketTicker: 'KXLEG-D' },
+      ],
+    };
+    const e = newBetEmbed(bet({ market_ticker: mve.marketTicker }), mve).embeds![0]!;
+    const lines = e.description!.split('\n');
+    expect(lines[0]).toContain('Lakers ML');
+    expect(lines[0]).toContain('YES');
+    expect(lines[1]).toContain('Over 220.5');
+    expect(lines[1]).toContain('NO');
+    expect(lines[2]).toContain('Chiefs win');
+    expect(lines[3]).toContain('Both teams to score');
+    expect(e.description).not.toContain(mve.marketTicker);
+    // combo size line names the position as a whole
+    expect(e.description).toMatch(/\*\*YES\*\*/);
+  });
+
+  it('prefers structured combo legs over a leftover packed title', () => {
+    const e = newBetEmbed(bet({ market_ticker: comboMarket.marketTicker }), {
+      ...comboMarket,
+      comboLegs: [
+        { side: 'yes', text: 'Structured A' },
+        { side: 'no', text: 'Structured B' },
+      ],
+    }).embeds![0]!;
+    expect(e.description).toContain('Structured A');
+    expect(e.description).toContain('Structured B');
+    expect(e.description).not.toContain('Ousmane Dembele');
+  });
+
   it('never renders a Sport field', () => {
     const e = newBetEmbed(bet(), market).embeds![0]!;
     expect(e.fields!.some((f) => f.name === 'Sport')).toBe(false);

@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import DatabaseCtor, { type Database } from 'better-sqlite3';
 import { migrate } from './migrations.js';
 import { CC_PER_CONTRACT, MICRO_PER_CENT, proportionalShare } from '../money.js';
-import type { MarketCache, MarketInfo } from '../classify/index.js';
+import type { ComboLeg, MarketCache, MarketInfo } from '../classify/index.js';
 import type { NormalizedFill, RestSettlement } from '../kalshi/types.js';
 import { centsToMicro, parseDollarsToMicro } from '../money.js';
 import { decryptSecret, encryptSecret } from '../crypto.js';
@@ -166,6 +166,7 @@ export class BetTrackerDb implements MarketCache {
       seriesTitle: (row.series_title as string | null) ?? undefined,
       category: (row.category as string | null) ?? undefined,
       tags: row.tags_json ? (JSON.parse(row.tags_json as string) as string[]) : null,
+      comboLegs: parseComboLegsJson(row.combo_legs_json),
       sport: row.sport as string,
       isSport: Boolean(row.is_sport),
       source: row.sport_source as MarketInfo['source'],
@@ -176,15 +177,15 @@ export class BetTrackerDb implements MarketCache {
     this.db
       .prepare(
         `INSERT INTO markets (market_ticker, event_ticker, series_ticker, market_title, yes_sub_title, no_sub_title,
-           event_title, series_title, category, tags_json, sport, is_sport, sport_source, resolved_at)
+           event_title, series_title, category, tags_json, combo_legs_json, sport, is_sport, sport_source, resolved_at)
          VALUES (@market_ticker, @event_ticker, @series_ticker, @market_title, @yes_sub_title, @no_sub_title,
-           @event_title, @series_title, @category, @tags_json, @sport, @is_sport, @sport_source, @resolved_at)
+           @event_title, @series_title, @category, @tags_json, @combo_legs_json, @sport, @is_sport, @sport_source, @resolved_at)
          ON CONFLICT(market_ticker) DO UPDATE SET
            market_title = excluded.market_title,
            yes_sub_title = excluded.yes_sub_title, no_sub_title = excluded.no_sub_title,
            event_title = excluded.event_title, series_title = excluded.series_title,
            sport = excluded.sport, is_sport = excluded.is_sport, sport_source = excluded.sport_source,
-           tags_json = excluded.tags_json, resolved_at = excluded.resolved_at`,
+           tags_json = excluded.tags_json, combo_legs_json = excluded.combo_legs_json, resolved_at = excluded.resolved_at`,
       )
       .run({
         market_ticker: info.marketTicker,
@@ -197,6 +198,7 @@ export class BetTrackerDb implements MarketCache {
         series_title: info.seriesTitle ?? null,
         category: info.category ?? null,
         tags_json: info.tags ? JSON.stringify(info.tags) : null,
+        combo_legs_json: info.comboLegs !== undefined ? JSON.stringify(info.comboLegs) : null,
         sport: info.sport,
         is_sport: info.isSport ? 1 : 0,
         sport_source: info.source,
@@ -613,4 +615,25 @@ function payoutPerContract(result: 'yes' | 'no' | 'scalar', side: 'yes' | 'no', 
     return side === 'yes' ? yesPayout : noPayout;
   }
   return result === side ? 1_000_000 : 0;
+}
+
+/** NULL/missing column → undefined (stale pre-migration cache). Invalid JSON → undefined. */
+function parseComboLegsJson(raw: unknown): ComboLeg[] | undefined {
+  if (raw == null || raw === '') return undefined;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return undefined;
+    const legs: ComboLeg[] = [];
+    for (const item of parsed) {
+      if (!item || (item.side !== 'yes' && item.side !== 'no') || typeof item.text !== 'string') continue;
+      legs.push({
+        side: item.side,
+        text: item.text,
+        marketTicker: typeof item.marketTicker === 'string' ? item.marketTicker : undefined,
+      });
+    }
+    return legs;
+  } catch {
+    return undefined;
+  }
 }

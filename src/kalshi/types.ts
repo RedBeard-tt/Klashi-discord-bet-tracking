@@ -91,6 +91,13 @@ export interface GetPositionsResponse {
   event_positions: unknown[];
 }
 
+/** One selected market inside a multivariate (combo/parlay) contract. */
+export interface MveSelectedLeg {
+  event_ticker?: string;
+  market_ticker?: string;
+  side?: string;
+}
+
 /** Subset of GET /markets/{ticker} response we need. */
 export interface RestMarket {
   ticker: string;
@@ -100,6 +107,8 @@ export interface RestMarket {
   yes_sub_title?: string;
   no_sub_title?: string;
   category?: string;
+  mve_collection_ticker?: string;
+  mve_selected_legs?: MveSelectedLeg[];
   [k: string]: unknown;
 }
 

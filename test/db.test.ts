@@ -343,4 +343,32 @@ describe('BetTrackerDb', () => {
     // Replaying either user's settlement is still a no-op.
     expect(db.applySettlement(settlement({ market_result: 'yes' }), 'Alice').inserted).toBe(false);
   });
+
+  it('round-trips structured combo legs on market cache rows', () => {
+    db.saveMarketInfo({
+      marketTicker: 'KXMVECROSSCATEGORY-SHARD1-S2026BFDD-78A4',
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      comboLegs: [
+        { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
+        { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
+      ],
+    });
+    const loaded = db.getMarketInfo('KXMVECROSSCATEGORY-SHARD1-S2026BFDD-78A4');
+    expect(loaded?.comboLegs).toEqual([
+      { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
+      { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
+    ]);
+  });
+
+  it('treats missing combo_legs_json as undefined so stale KXMVE rows can refresh', () => {
+    db.saveMarketInfo({
+      marketTicker: 'KXNFLGAME-26SEP08-DET',
+      sport: 'Football',
+      isSport: true,
+      source: 'tags',
+    });
+    expect(db.getMarketInfo('KXNFLGAME-26SEP08-DET')?.comboLegs).toBeUndefined();
+  });
 });

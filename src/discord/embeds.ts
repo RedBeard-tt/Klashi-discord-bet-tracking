@@ -52,9 +52,11 @@ function displayName(bet: Pick<BetRow, 'user_name'>): string {
 }
 
 /**
- * Kalshi packs every pick of a multivariate "combo" market into one comma-joined
- * title, each segment prefixed with `yes ` or `no `, e.g.
- * `yes Both Teams To Score,no France wins by more than 1.5 goals`.
+ * Legacy fallback: Kalshi used to pack every pick of a multivariate "combo"
+ * market into one comma-joined title, each segment prefixed with `yes ` or `no `,
+ * e.g. `yes Both Teams To Score,no France wins by more than 1.5 goals`.
+ *
+ * Prefer `MarketInfo.comboLegs` (from `mve_selected_legs`) when present.
  *
  * Returns one entry per leg, or null when the title is not a combo (fewer than two
  * legs, or the first segment lacks a yes/no prefix — so a normal title that merely
@@ -85,6 +87,25 @@ export function parseComboLegs(title: string): { side: 'yes' | 'no'; text: strin
   return legs.map((l) => ({ side: l.side, text: l.text.trim() }));
 }
 
+type ComboPick = { side: 'yes' | 'no'; text: string };
+
+/**
+ * Structured `mve_selected_legs` first; then the legacy comma-joined title
+ * (`yes A,no B`) on market/event/yes subtitle.
+ */
+function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
+  if (market?.comboLegs && market.comboLegs.length >= 2) return market.comboLegs;
+  return (
+    parseComboLegs(market?.marketTitle ?? '') ??
+    parseComboLegs(market?.eventTitle ?? '') ??
+    parseComboLegs(market?.yesSubTitle ?? '')
+  );
+}
+
+function comboOneLiner(legs: ComboPick[]): string {
+  return legs.map((l) => `${l.side.toUpperCase()} ${l.text}`).join(` ${DOT} `);
+}
+
 /**
  * Human-readable market label for a pick. Prefers the market question, then
  * appends the side's Kalshi subtitle when it adds the strike/line (e.g. totals
@@ -95,6 +116,8 @@ function marketQuestion(
   marketTicker: string,
   market: MarketInfo | undefined,
 ): string {
+  const legs = comboLegsOf(market);
+  if (legs) return comboOneLiner(legs);
   const title = market?.marketTitle || market?.eventTitle || marketTicker;
   // Only the bet's own side subtitle — never fall back to the opposite side.
   const line = side === 'yes' ? market?.yesSubTitle : market?.noSubTitle;
@@ -114,7 +137,7 @@ function pickLine(side: 'yes' | 'no', text: string): string {
  * market question tagged with the side actually bet.
  */
 function picksBlock(bet: BetRow, market: MarketInfo | undefined): { text: string; combo: boolean } {
-  const legs = parseComboLegs(market?.marketTitle ?? '') ?? parseComboLegs(market?.eventTitle ?? '');
+  const legs = comboLegsOf(market);
   if (legs) {
     return { text: legs.map((l) => pickLine(l.side, l.text)).join('\n'), combo: true };
   }

@@ -154,5 +154,166 @@ describe('Classifier', () => {
       noSubTitle: 'Over 7.5 runs scored',
       sport: 'Baseball',
     });
+    expect(r.comboLegs).toEqual([]);
+  });
+
+  it('expands mve_selected_legs into readable combo legs', async () => {
+    const cache = memoryCache();
+    const comboTicker = 'KXMVECROSSCATEGORY-SHARD1-S2026BFDD91B00CC-78A431F5CD7';
+    const byTicker: Record<string, { title?: string; yes_sub_title?: string; mve_selected_legs?: { market_ticker: string; side: string }[] }> = {
+      [comboTicker]: {
+        mve_selected_legs: [
+          { market_ticker: 'KXLEG-A', side: 'yes' },
+          { market_ticker: 'KXLEG-B', side: 'no' },
+          { market_ticker: 'KXLEG-C', side: 'yes' },
+          { market_ticker: 'KXLEG-D', side: 'yes' },
+        ],
+      },
+      'KXLEG-A': { yes_sub_title: 'Lakers ML' },
+      'KXLEG-B': { yes_sub_title: 'Over 220.5' },
+      'KXLEG-C': { title: 'Chiefs win' },
+      'KXLEG-D': { yes_sub_title: 'Both teams to score' },
+    };
+    const client = {
+      getMarket: async (t: string) => ({
+        market: { ticker: t, event_ticker: 'EVT-MVE', ...(byTicker[t] ?? {}) },
+      }),
+      getEvent: async () => ({ event: { event_ticker: 'EVT-MVE', series_ticker: 'KXMVECROSSCATEGORY', title: 'Combo' } }),
+      getSeries: async () => ({ series: { ticker: 'KXMVECROSSCATEGORY', title: 'Cross category', category: 'Sports', tags: null } }),
+    } as unknown as KalshiClient;
+
+    const r = await new Classifier(client, cache).classifyMarket(comboTicker);
+    expect(r.comboLegs).toEqual([
+      { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
+      { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
+      { side: 'yes', text: 'Chiefs win', marketTicker: 'KXLEG-C' },
+      { side: 'yes', text: 'Both teams to score', marketTicker: 'KXLEG-D' },
+    ]);
+    expect(cache.store.get(comboTicker)?.comboLegs).toHaveLength(4);
+  });
+
+  it('keeps the market and combo legs when event/series lookup fails', async () => {
+    const comboTicker = 'KXMVECROSSCATEGORY-SHARD1-S2026AAA-BBB';
+    const client = {
+      getMarket: async (t: string) => {
+        if (t === comboTicker) {
+          return {
+            market: {
+              ticker: t,
+              event_ticker: 'EVT-MVE',
+              mve_selected_legs: [
+                { market_ticker: 'KXLEG-A', side: 'yes' },
+                { market_ticker: 'KXLEG-B', side: 'no' },
+              ],
+            },
+          };
+        }
+        return { market: { ticker: t, event_ticker: 'LEG-EVT', yes_sub_title: t === 'KXLEG-A' ? 'Alpha' : 'Beta' } };
+      },
+      getEvent: async () => {
+        throw new Error('404');
+      },
+      getSeries: async () => {
+        throw new Error('should not be called');
+      },
+    } as unknown as KalshiClient;
+
+    const r = await new Classifier(client, memoryCache()).classifyMarket(comboTicker);
+    expect(r.comboLegs).toEqual([
+      { side: 'yes', text: 'Alpha', marketTicker: 'KXLEG-A' },
+      { side: 'no', text: 'Beta', marketTicker: 'KXLEG-B' },
+    ]);
+    expect(r.marketTitle).toBeUndefined();
+    expect(r.sport).toBe('Other Sports');
+  });
+
+  it('uses the leg ticker when a leg market fetch fails', async () => {
+    const comboTicker = 'KXMVECROSSCATEGORY-SHARD1-S2026CCC-DDD';
+    const client = {
+      getMarket: async (t: string) => {
+        if (t === 'KXLEG-MISS') throw new Error('404');
+        if (t === comboTicker) {
+          return {
+            market: {
+              ticker: t,
+              event_ticker: 'EVT-MVE',
+              mve_selected_legs: [
+                { market_ticker: 'KXLEG-A', side: 'yes' },
+                { market_ticker: 'KXLEG-MISS', side: 'no' },
+              ],
+            },
+          };
+        }
+        return { market: { ticker: t, event_ticker: 'LEG-EVT', yes_sub_title: 'Alpha' } };
+      },
+      getEvent: async () => ({ event: { event_ticker: 'EVT-MVE', series_ticker: 'KXMVECROSSCATEGORY', title: 'Combo' } }),
+      getSeries: async () => ({ series: { ticker: 'KXMVECROSSCATEGORY', title: 'x', category: 'Sports', tags: null } }),
+    } as unknown as KalshiClient;
+
+    const r = await new Classifier(client, memoryCache()).classifyMarket(comboTicker);
+    expect(r.comboLegs).toEqual([
+      { side: 'yes', text: 'Alpha', marketTicker: 'KXLEG-A' },
+      { side: 'no', text: 'KXLEG-MISS', marketTicker: 'KXLEG-MISS' },
+    ]);
+  });
+
+  it('re-fetches a cached KXMVE ticker that has no comboLegs yet', async () => {
+    const cache = memoryCache();
+    const ticker = 'KXMVECROSSCATEGORY-SHARD1-S2026EEE-FFF';
+    cache.saveMarketInfo({ marketTicker: ticker, sport: 'Other Sports', isSport: true, source: 'fallback' });
+    let marketCalls = 0;
+    const client = {
+      getMarket: async (t: string) => {
+        marketCalls++;
+        if (t === ticker) {
+          return {
+            market: {
+              ticker: t,
+              event_ticker: 'EVT-MVE',
+              mve_selected_legs: [
+                { market_ticker: 'KXLEG-A', side: 'yes' },
+                { market_ticker: 'KXLEG-B', side: 'no' },
+              ],
+            },
+          };
+        }
+        return { market: { ticker: t, event_ticker: 'LEG-EVT', yes_sub_title: 'Pick' } };
+      },
+      getEvent: async () => ({ event: { event_ticker: 'EVT-MVE', series_ticker: 'KXMVECROSSCATEGORY', title: 'Combo' } }),
+      getSeries: async () => ({ series: { ticker: 'KXMVECROSSCATEGORY', title: 'x', category: 'Sports', tags: null } }),
+    } as unknown as KalshiClient;
+
+    const r = await new Classifier(client, cache).classifyMarket(ticker);
+    expect(r.comboLegs).toHaveLength(2);
+    expect(marketCalls).toBeGreaterThan(0);
+  });
+
+  it('does not re-fetch a KXMVE ticker once comboLegs have been resolved', async () => {
+    const cache = memoryCache();
+    const ticker = 'KXMVECROSSCATEGORY-SHARD1-S2026GGG-HHH';
+    cache.saveMarketInfo({
+      marketTicker: ticker,
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      comboLegs: [
+        { side: 'yes', text: 'A', marketTicker: 'KXLEG-A' },
+        { side: 'no', text: 'B', marketTicker: 'KXLEG-B' },
+      ],
+    });
+    const client = {
+      getMarket: async () => {
+        throw new Error('should use cache');
+      },
+      getEvent: async () => {
+        throw new Error('should use cache');
+      },
+      getSeries: async () => {
+        throw new Error('should use cache');
+      },
+    } as unknown as KalshiClient;
+
+    const r = await new Classifier(client, cache).classifyMarket(ticker);
+    expect(r.comboLegs).toHaveLength(2);
   });
 });

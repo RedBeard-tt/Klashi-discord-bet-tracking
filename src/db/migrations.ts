@@ -138,6 +138,15 @@ ALTER TABLE markets ADD COLUMN no_sub_title TEXT;
 DELETE FROM markets;
 `,
   },
+  {
+    name: '005_combo_legs',
+    // Persist structured multivariate combo legs (mve_selected_legs). Leave existing
+    // rows in place: KXMVE tickers with NULL combo_legs_json are treated as stale
+    // and re-fetched by the classifier.
+    sql: `
+ALTER TABLE markets ADD COLUMN combo_legs_json TEXT;
+`,
+  },
 ];
 
 export function migrate(db: Database): void {
