@@ -29,6 +29,11 @@ const envSchema = z.object({
   DISCORD_GATEWAY_ENABLED: z
     .preprocess((v) => (v === '' ? undefined : v), z.enum(['true', 'false']).default('true'))
     .transform((v) => v === 'true'),
+  // Channel message posting kill-switch. Off skips all REST message creates (bets,
+  // settlements, leaderboard, alerts) so Discord rate limits can cool down.
+  DISCORD_POSTING_ENABLED: z
+    .preprocess((v) => (v === '' ? undefined : v), z.enum(['true', 'false']).default('true'))
+    .transform((v) => v === 'true'),
   KALSHI_ENV: z.enum(['prod', 'demo']).default('prod'),
   // endpoint overrides (tests / unusual setups); default from KALSHI_ENV
   KALSHI_REST_BASE: z.string().url().optional(),
@@ -58,6 +63,7 @@ export interface Config {
   discordChannelId: string;
   discordGuildId?: string;
   discordGatewayEnabled: boolean;
+  discordPostingEnabled: boolean;
   discordApiBase: string;
   dbPath: string;
   reconcileIntervalSec: number;
@@ -157,6 +163,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     discordChannelId: e.DISCORD_CHANNEL_ID,
     discordGuildId: e.DISCORD_GUILD_ID,
     discordGatewayEnabled: e.DISCORD_GATEWAY_ENABLED,
+    discordPostingEnabled: e.DISCORD_POSTING_ENABLED,
     discordApiBase: e.DISCORD_API_BASE,
     dbPath: e.DB_PATH,
     reconcileIntervalSec: e.RECONCILE_INTERVAL_SEC,

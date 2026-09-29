@@ -158,6 +158,7 @@ class App implements TrackerController {
       botToken: cfg.discordBotToken,
       channelId: cfg.discordChannelId,
       apiBase: cfg.discordApiBase,
+      postingEnabled: cfg.discordPostingEnabled,
     });
     this.leaderboard = new LeaderboardService(this.db, this.poster);
     this.envUserNames = new Set(cfg.users.map((u) => u.name));

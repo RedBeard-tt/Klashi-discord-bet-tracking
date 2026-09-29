@@ -115,6 +115,7 @@ describe('loadConfig multi-user', () => {
     const cfg = loadConfig(baseEnv());
     expect(cfg.users).toEqual([]);
     expect(cfg.discordGatewayEnabled).toBe(true); // default on
+    expect(cfg.discordPostingEnabled).toBe(true); // default on
   });
 
   it('parses the optional Discord gateway settings', () => {
@@ -122,9 +123,11 @@ describe('loadConfig multi-user', () => {
       ...baseEnv(),
       DISCORD_GUILD_ID: '987654321098765432',
       DISCORD_GATEWAY_ENABLED: 'false',
+      DISCORD_POSTING_ENABLED: 'false',
     });
     expect(cfg.discordGuildId).toBe('987654321098765432');
     expect(cfg.discordGatewayEnabled).toBe(false);
+    expect(cfg.discordPostingEnabled).toBe(false);
   });
 
   it('rejects a malformed DISCORD_GUILD_ID', () => {

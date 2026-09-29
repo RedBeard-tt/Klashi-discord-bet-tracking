@@ -425,6 +425,21 @@ describe('DiscordPoster', () => {
     expect(await poster.post({ content: 'good' })).toBe('after-failure');
     expect(n).toBe(2);
   });
+
+  it('skips Discord HTTP entirely when postingEnabled is false', async () => {
+    let n = 0;
+    const poster = new DiscordPoster({
+      botToken: 't',
+      channelId: '123456789012345678',
+      postingEnabled: false,
+      fetchImpl: (async () => {
+        n++;
+        return new Response(JSON.stringify({ id: 'should-not' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(await poster.post({ content: 'x' })).toBeNull();
+    expect(n).toBe(0);
+  });
 });
 
 describe('parseDiscord429', () => {
