@@ -386,6 +386,29 @@ describe('DiscordPoster', () => {
     expect(n).toBe(2);
   });
 
+  it('keeps retrying 429s well past the soft-failure budget', async () => {
+    let n = 0;
+    const poster = new DiscordPoster({
+      botToken: 't',
+      channelId: '123456789012345678',
+      minGapMs: 0,
+      maxRetries: 2,
+      maxRateLimitRetries: 8,
+      fetchImpl: (async () => {
+        n++;
+        if (n <= 6) {
+          return new Response(JSON.stringify({ retry_after: 0.01 }), {
+            status: 429,
+            headers: { 'retry-after': '0.01', 'x-ratelimit-reset-after': '0.02' },
+          });
+        }
+        return new Response(JSON.stringify({ id: 'eventually' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(await poster.post({ content: 'x' })).toBe('eventually');
+    expect(n).toBe(7);
+  });
+
   it('gives up on hard 4xx without retrying and keeps the queue alive', async () => {
     let n = 0;
     const poster = new DiscordPoster({
@@ -401,5 +424,18 @@ describe('DiscordPoster', () => {
     expect(await poster.post({ content: 'bad' })).toBeNull();
     expect(await poster.post({ content: 'good' })).toBe('after-failure');
     expect(n).toBe(2);
+  });
+});
+
+describe('parseDiscord429', () => {
+  it('takes the longest of body and headers, with a floor and padding', async () => {
+    const { parseDiscord429 } = await import('../src/discord/poster.js');
+    const res = new Response(JSON.stringify({ retry_after: 0.5, global: true }), {
+      status: 429,
+      headers: { 'retry-after': '1.5', 'x-ratelimit-reset-after': '2' },
+    });
+    const parsed = await parseDiscord429(res);
+    expect(parsed.global).toBe(true);
+    expect(parsed.waitMs).toBe(Math.ceil(2 * 1000) + 250);
   });
 });

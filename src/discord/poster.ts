@@ -9,12 +9,18 @@ export interface DiscordPosterOptions {
   fetchImpl?: typeof fetch;
   /** Client-side pacing: Discord allows 5 msgs / 5 s per channel. */
   minGapMs?: number;
+  /** Soft failures (network / 5xx) before giving up on one message. */
   maxRetries?: number;
+  /**
+   * Consecutive 429s before giving up on one message. Discord sometimes returns a
+   * short retry_after while the bucket still needs longer to refill; keep trying.
+   */
+  maxRateLimitRetries?: number;
 }
 
 /**
- * Serialized posting queue for one channel. Paces to ~5 msgs/5s and honors 429
- * retry_after from the response body. Never logs the token.
+ * Serialized posting queue for one channel. Paces under Discord's 5 msgs/5s channel
+ * limit and honors 429 retry_after (body + headers). Never logs the token.
  */
 export class DiscordPoster {
   private readonly url: string;
@@ -22,6 +28,7 @@ export class DiscordPoster {
   private readonly fetchImpl: typeof fetch;
   private readonly minGapMs: number;
   private readonly maxRetries: number;
+  private readonly maxRateLimitRetries: number;
   private queue: Promise<void> = Promise.resolve();
   private lastSentAt = 0;
 
@@ -30,8 +37,9 @@ export class DiscordPoster {
     this.url = `${base}/channels/${opts.channelId}/messages`;
     this.authHeader = `Bot ${opts.botToken}`;
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.minGapMs = opts.minGapMs ?? 1100; // < 5/5s with headroom
+    this.minGapMs = opts.minGapMs ?? 1200; // < 5/5s with headroom
     this.maxRetries = opts.maxRetries ?? 5;
+    this.maxRateLimitRetries = opts.maxRateLimitRetries ?? 30;
   }
 
   /** Enqueue a message; resolves with the posted message id (or null on final failure). */
@@ -51,7 +59,10 @@ export class DiscordPoster {
   }
 
   private async send(message: DiscordMessage): Promise<string | null> {
-    for (let attempt = 0; ; attempt++) {
+    let softFailures = 0;
+    let rateLimitHits = 0;
+
+    for (;;) {
       const gap = this.minGapMs - (Date.now() - this.lastSentAt);
       if (gap > 0) await sleep(gap);
 
@@ -63,38 +74,64 @@ export class DiscordPoster {
           body: JSON.stringify(message),
         });
       } catch (err) {
-        if (attempt >= this.maxRetries) {
+        softFailures++;
+        if (softFailures > this.maxRetries) {
           log.error('discord post failed permanently (network)', { error: String(err) });
           return null;
         }
-        await sleep(1000 * 2 ** attempt);
+        await sleep(1000 * 2 ** (softFailures - 1));
         continue;
       }
-      this.lastSentAt = Date.now();
 
       if (res.ok) {
+        this.lastSentAt = Date.now();
         const body = (await res.json()) as { id?: string };
         return body.id ?? null;
       }
 
       if (res.status === 429) {
-        const body = (await res.json().catch(() => ({}))) as { retry_after?: number };
-        const waitMs = Math.ceil((body.retry_after ?? 1) * 1000);
-        log.warn('discord rate limited', { waitMs, attempt });
-        if (attempt >= this.maxRetries) return null;
+        rateLimitHits++;
+        const { waitMs, global } = await parseDiscord429(res);
+        log.warn('discord rate limited', { waitMs, attempt: rateLimitHits, global });
+        if (rateLimitHits > this.maxRateLimitRetries) {
+          log.error('discord rate limited permanently; dropping message', {
+            attempts: rateLimitHits,
+            waitMs,
+            global,
+          });
+          return null;
+        }
         await sleep(waitMs);
         continue;
       }
 
+      // Non-429 responses still consumed a request slot from Discord's POV.
+      this.lastSentAt = Date.now();
       const text = await res.text().catch(() => '');
-      if (res.status >= 500 && attempt < this.maxRetries) {
-        log.warn('discord 5xx, retrying', { status: res.status, attempt });
-        await sleep(1000 * 2 ** attempt);
-        continue;
+      if (res.status >= 500) {
+        softFailures++;
+        if (softFailures <= this.maxRetries) {
+          log.warn('discord 5xx, retrying', { status: res.status, attempt: softFailures });
+          await sleep(1000 * 2 ** (softFailures - 1));
+          continue;
+        }
       }
       // 401 bad token / 403 missing permission / 404 bad channel / 400 bad payload
       log.error('discord post rejected', { status: res.status, body: text.slice(0, 300) });
       return null;
     }
   }
+}
+
+/** Prefer the longest signal Discord gives us, then pad so we don't immediately re-trip. */
+export async function parseDiscord429(res: Response): Promise<{ waitMs: number; global: boolean }> {
+  const body = (await res.json().catch(() => ({}))) as { retry_after?: number; global?: boolean };
+  const headerRetry = Number(res.headers.get('retry-after'));
+  const headerReset = Number(res.headers.get('x-ratelimit-reset-after'));
+  const candidates = [body.retry_after, headerRetry, headerReset].filter(
+    (n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0,
+  );
+  const seconds = candidates.length > 0 ? Math.max(...candidates) : 1;
+  const waitMs = Math.max(1000, Math.ceil(seconds * 1000) + 250);
+  return { waitMs, global: Boolean(body.global) };
 }

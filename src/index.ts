@@ -219,9 +219,10 @@ class App implements TrackerController {
       await this.manager.start({ name: r.name, apiKeyId: r.api_key_id, privateKeyPem: r.private_key_pem });
     }
 
-    this.sweepUnpostedBets(); // recover posts lost to a crash between insert and post
-
+    // Connect the gateway / register slash commands before sweeping unposted bets so
+    // Discord REST rate-limit buckets aren't contended at boot.
     if (this.bot) await this.bot.start();
+    this.sweepUnpostedBets(); // recover posts lost to a crash between insert and post
     log.info('startup complete', { users: this.manager.names() });
   }
 
