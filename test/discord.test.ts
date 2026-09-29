@@ -438,4 +438,11 @@ describe('parseDiscord429', () => {
     expect(parsed.global).toBe(true);
     expect(parsed.waitMs).toBe(Math.ceil(2 * 1000) + 250);
   });
+
+  it('caps absurd multi-hour retry_after values', async () => {
+    const { parseDiscord429 } = await import('../src/discord/poster.js');
+    const res = new Response(JSON.stringify({ retry_after: 36_377 }), { status: 429 });
+    const parsed = await parseDiscord429(res);
+    expect(parsed.waitMs).toBe(60_000);
+  });
 });

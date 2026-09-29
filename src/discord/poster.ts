@@ -134,6 +134,9 @@ export async function parseDiscord429(res: Response): Promise<{ waitMs: number; 
     (n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0,
   );
   const seconds = candidates.length > 0 ? Math.max(...candidates) : 1;
-  const waitMs = Math.max(1000, Math.ceil(seconds * 1000) + 250);
+  // Cap so a Cloudflare-style multi-hour retry_after cannot freeze the post queue
+  // (and starve slash-command replies that share the bot token).
+  const MAX_WAIT_MS = 60_000;
+  const waitMs = Math.min(MAX_WAIT_MS, Math.max(1000, Math.ceil(seconds * 1000) + 250));
   return { waitMs, global: Boolean(body.global) };
 }
