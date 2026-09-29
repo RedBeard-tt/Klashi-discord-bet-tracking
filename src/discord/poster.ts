@@ -92,16 +92,18 @@ export class DiscordPoster {
       if (res.status === 429) {
         rateLimitHits++;
         const { waitMs, global } = await parseDiscord429(res);
-        log.warn('discord rate limited', { waitMs, attempt: rateLimitHits, global });
+        // Discord sometimes under-reports retry_after; escalate if we keep bouncing.
+        const escalated = Math.max(waitMs, Math.min(30_000, 1000 * 2 ** Math.min(rateLimitHits - 1, 4)));
+        log.warn('discord rate limited', { waitMs: escalated, attempt: rateLimitHits, global });
         if (rateLimitHits > this.maxRateLimitRetries) {
           log.error('discord rate limited permanently; dropping message', {
             attempts: rateLimitHits,
-            waitMs,
+            waitMs: escalated,
             global,
           });
           return null;
         }
-        await sleep(waitMs);
+        await sleep(escalated);
         continue;
       }
 

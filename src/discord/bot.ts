@@ -238,24 +238,28 @@ export async function handleSync(i: ThinInteraction, deps: BotDeps): Promise<voi
 }
 
 export async function handleUnregister(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  // Acknowledge first — Discord requires a response within ~3s.
+  await i.deferReply({ ephemeral: true });
   const name = await deps.controller.unregister(i.user.id);
   if (!name) {
-    await i.reply({ content: "You're not registered, so there's nothing to remove.", ephemeral: true });
+    await i.editReply({ content: "You're not registered, so there's nothing to remove." });
     return;
   }
-  await i.reply({
+  await i.editReply({
     content: 'Unregistered. Your stored key was deleted; your past bets stay on the leaderboard.',
-    ephemeral: true,
   });
   await deps.controller.announce(`${name} left the tracker`);
 }
 
 export async function handleLeaderboard(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  // Acknowledge before posting — leaderboard post can wait on Discord rate limits.
+  await i.deferReply({ ephemeral: true });
   await deps.controller.postLeaderboardNow();
-  await i.reply({ content: 'Posted the leaderboard.', ephemeral: true });
+  await i.editReply({ content: 'Posted the leaderboard.' });
 }
 
 export async function handleStatus(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  await i.deferReply({ ephemeral: true });
   const rows = deps.controller.statusList();
   const body =
     rows.length === 0
@@ -263,7 +267,7 @@ export async function handleStatus(i: ThinInteraction, deps: BotDeps): Promise<v
       : rows
           .map((r) => `- ${r.name} (${r.source}): ${r.connected ? 'connected' : 'disconnected'}`)
           .join('\n');
-  await i.reply({ content: body, ephemeral: true });
+  await i.editReply({ content: body });
 }
 
 /** `/bets [user]` -> ephemerally show the target user's tracked bets. */
@@ -336,8 +340,22 @@ export class TrackerBot {
         void this.route(interaction).catch((err) => log.error('interaction handler failed', { error: String(err) })),
       );
 
-      await client.login(this.opts.botToken);
-      log.info('discord gateway connected');
+      // Bound login so a stuck Discord identify cannot block Kalshi listeners forever.
+      const login = client.login(this.opts.botToken).then(() => {
+        log.info('discord gateway connected');
+      });
+      const timedOut = await Promise.race([
+        login.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 20_000)),
+      ]);
+      if (timedOut) {
+        log.warn('discord gateway login still pending after 20s; continuing startup (commands may lag)');
+        void login.catch((err) =>
+          log.warn('discord gateway login failed; slash commands unavailable (bet posting still works)', {
+            error: String(err),
+          }),
+        );
+      }
     } catch (err) {
       log.warn('discord gateway login failed; slash commands unavailable (bet posting still works)', {
         error: String(err),

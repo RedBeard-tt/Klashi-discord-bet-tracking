@@ -396,7 +396,7 @@ describe('DiscordPoster', () => {
       maxRateLimitRetries: 8,
       fetchImpl: (async () => {
         n++;
-        if (n <= 6) {
+        if (n <= 3) {
           return new Response(JSON.stringify({ retry_after: 0.01 }), {
             status: 429,
             headers: { 'retry-after': '0.01', 'x-ratelimit-reset-after': '0.02' },
@@ -406,8 +406,8 @@ describe('DiscordPoster', () => {
       }) as typeof fetch,
     });
     expect(await poster.post({ content: 'x' })).toBe('eventually');
-    expect(n).toBe(7);
-  });
+    expect(n).toBe(4);
+  }, 20_000);
 
   it('gives up on hard 4xx without retrying and keeps the queue alive', async () => {
     let n = 0;

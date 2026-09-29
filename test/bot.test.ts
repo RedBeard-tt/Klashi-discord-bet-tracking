@@ -191,8 +191,9 @@ describe('handleUnregister', () => {
     const controller = fakeController({ unregister: vi.fn(async () => 'Carol') });
     const i = fakeInteraction({ userId: 'u9' });
     await handleUnregister(i, { restBase: 'x', controller });
+    expect(i.deferred).toBe(true);
     expect(controller.unregister).toHaveBeenCalledWith('u9');
-    expect(i.replies.at(-1)).toContain('Unregistered');
+    expect(i.edits.at(-1)).toContain('Unregistered');
     expect(controller.announce).toHaveBeenCalledWith('Carol left the tracker');
   });
 
@@ -200,7 +201,8 @@ describe('handleUnregister', () => {
     const controller = fakeController({ unregister: vi.fn(async () => null) });
     const i = fakeInteraction();
     await handleUnregister(i, { restBase: 'x', controller });
-    expect(i.replies.at(-1)).toContain("not registered");
+    expect(i.deferred).toBe(true);
+    expect(i.edits.at(-1)).toContain("not registered");
     expect(controller.announce).not.toHaveBeenCalled();
   });
 });
@@ -236,8 +238,9 @@ describe('handleLeaderboard', () => {
     const controller = fakeController();
     const i = fakeInteraction();
     await handleLeaderboard(i, { restBase: 'x', controller });
+    expect(i.deferred).toBe(true);
     expect(controller.postLeaderboardNow).toHaveBeenCalled();
-    expect(i.replies.at(-1)).toContain('Posted');
+    expect(i.edits.at(-1)).toContain('Posted');
   });
 });
 
@@ -251,7 +254,8 @@ describe('handleStatus', () => {
     });
     const i = fakeInteraction();
     await handleStatus(i, { restBase: 'x', controller });
-    const msg = i.replies.at(-1)!;
+    expect(i.deferred).toBe(true);
+    const msg = i.edits.at(-1)!;
     expect(msg).toContain('Alice (env): connected');
     expect(msg).toContain('Bob (registered): disconnected');
   });
@@ -260,7 +264,8 @@ describe('handleStatus', () => {
     const controller = fakeController({ statusList: vi.fn(() => []) });
     const i = fakeInteraction();
     await handleStatus(i, { restBase: 'x', controller });
-    expect(i.replies.at(-1)).toContain('No users are being tracked');
+    expect(i.deferred).toBe(true);
+    expect(i.edits.at(-1)).toContain('No users are being tracked');
   });
 });
 
