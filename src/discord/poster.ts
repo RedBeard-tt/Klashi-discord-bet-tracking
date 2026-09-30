@@ -12,10 +12,11 @@ export interface DiscordPosterOptions {
   /** Soft failures (network / 5xx) before giving up on one message. */
   maxRetries?: number;
   /**
-   * Consecutive 429s before giving up on one message. Discord sometimes returns a
-   * short retry_after while the bucket still needs longer to refill; keep trying.
+   * After a second 429, stop calling Discord for this long (default 15 min).
+   * A third 429 drops the current message and leaves the pause in place so a
+   * restart cannot stampede the API into a multi-hour ban.
    */
-  maxRateLimitRetries?: number;
+  rateLimitCooldownMs?: number;
   /** When false, post() is a no-op (no Discord HTTP). Default true. */
   postingEnabled?: boolean;
 }
@@ -30,11 +31,14 @@ export class DiscordPoster {
   private readonly fetchImpl: typeof fetch;
   private readonly minGapMs: number;
   private readonly maxRetries: number;
-  private readonly maxRateLimitRetries: number;
+  private readonly rateLimitCooldownMs: number;
   private readonly postingEnabled: boolean;
   private queue: Promise<void> = Promise.resolve();
   private lastSentAt = 0;
   private loggedDisabled = false;
+  /** Shared across the queue so one limited message parks every later post. */
+  private consecutive429 = 0;
+  private pausedUntil = 0;
 
   constructor(opts: DiscordPosterOptions) {
     const base = (opts.apiBase ?? 'https://discord.com/api/v10').replace(/\/$/, '');
@@ -43,7 +47,7 @@ export class DiscordPoster {
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.minGapMs = opts.minGapMs ?? 1200; // < 5/5s with headroom
     this.maxRetries = opts.maxRetries ?? 5;
-    this.maxRateLimitRetries = opts.maxRateLimitRetries ?? 30;
+    this.rateLimitCooldownMs = opts.rateLimitCooldownMs ?? 15 * 60_000;
     this.postingEnabled = opts.postingEnabled ?? true;
   }
 
@@ -72,9 +76,11 @@ export class DiscordPoster {
 
   private async send(message: DiscordMessage): Promise<string | null> {
     let softFailures = 0;
-    let rateLimitHits = 0;
 
     for (;;) {
+      const pauseLeft = this.pausedUntil - Date.now();
+      if (pauseLeft > 0) await sleep(pauseLeft);
+
       const gap = this.minGapMs - (Date.now() - this.lastSentAt);
       if (gap > 0) await sleep(gap);
 
@@ -97,25 +103,32 @@ export class DiscordPoster {
 
       if (res.ok) {
         this.lastSentAt = Date.now();
+        this.consecutive429 = 0;
         const body = (await res.json()) as { id?: string };
         return body.id ?? null;
       }
 
       if (res.status === 429) {
-        rateLimitHits++;
+        this.consecutive429++;
         const { waitMs, global } = await parseDiscord429(res);
-        // Discord sometimes under-reports retry_after; escalate if we keep bouncing.
-        const escalated = Math.max(waitMs, Math.min(30_000, 1000 * 2 ** Math.min(rateLimitHits - 1, 4)));
-        log.warn('discord rate limited', { waitMs: escalated, attempt: rateLimitHits, global });
-        if (rateLimitHits > this.maxRateLimitRetries) {
-          log.error('discord rate limited permanently; dropping message', {
-            attempts: rateLimitHits,
-            waitMs: escalated,
+        // One courtesy retry. A second 429 means the bucket is still closed —
+        // park the whole queue instead of probing once a minute.
+        if (this.consecutive429 >= 2) {
+          const pauseMs = Math.max(waitMs, this.rateLimitCooldownMs);
+          this.pausedUntil = Date.now() + pauseMs;
+          log.warn('discord posting paused after repeated rate limit', {
+            pauseMs,
+            attempt: this.consecutive429,
             global,
           });
-          return null;
+          if (this.consecutive429 >= 3) {
+            this.consecutive429 = 0;
+            return null;
+          }
+          continue;
         }
-        await sleep(escalated);
+        log.warn('discord rate limited', { waitMs, attempt: this.consecutive429, global });
+        await sleep(waitMs);
         continue;
       }
 
