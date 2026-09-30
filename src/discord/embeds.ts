@@ -106,10 +106,18 @@ function comboOneLiner(legs: ComboPick[]): string {
   return legs.map((l) => `${l.side.toUpperCase()} ${l.text}`).join(` ${DOT} `);
 }
 
+/** True when one label already says what the other says, so we don't repeat it. */
+function sameOrContains(a: string, b: string): boolean {
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  return left === right || left.includes(right) || right.includes(left);
+}
+
 /**
- * Human-readable market label for a pick. Prefers the market question, then
- * appends the side's Kalshi subtitle when it adds the strike/line (e.g. totals
- * title "Detroit vs Chicago C Total Runs?" + "Over 7.5 runs scored").
+ * Human-readable market label: the game (event title) and the strike/line.
+ * Kalshi totals now set market title to just the line ("Over 7.5 runs scored")
+ * and put the matchup on the event ("Philadelphia vs Atlanta: Total Runs").
+ * Only the bet's own side subtitle is used — never the opposite side.
  */
 function marketQuestion(
   side: 'yes' | 'no',
@@ -118,12 +126,16 @@ function marketQuestion(
 ): string {
   const legs = comboLegsOf(market);
   if (legs) return comboOneLiner(legs);
-  const title = market?.marketTitle || market?.eventTitle || marketTicker;
-  // Only the bet's own side subtitle — never fall back to the opposite side.
+
   const line = side === 'yes' ? market?.yesSubTitle : market?.noSubTitle;
-  if (!line) return title;
-  if (title.toLowerCase().includes(line.toLowerCase())) return title;
-  return `${title} ${DOT} ${line}`;
+  const candidates = [market?.eventTitle, market?.marketTitle, line].filter((s): s is string => Boolean(s?.trim()));
+  const parts: string[] = [];
+  for (const part of candidates) {
+    if (parts.some((kept) => sameOrContains(kept, part))) continue;
+    parts.push(part);
+  }
+  if (parts.length === 0) return marketTicker;
+  return parts.join(` ${DOT} `);
 }
 
 function pickLine(side: 'yes' | 'no', text: string): string {

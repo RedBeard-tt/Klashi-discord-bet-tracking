@@ -164,6 +164,23 @@ describe('newBetEmbed', () => {
     expect(e.title!.length).toBeLessThanOrEqual(256);
   });
 
+  it('shows the game and the line when the market title is only the strike', () => {
+    const totals: MarketInfo = {
+      marketTicker: 'KXMLBTOTAL-26SEP301400PHIATL-8',
+      marketTitle: 'Over 7.5 runs scored',
+      yesSubTitle: 'Over 7.5 runs scored',
+      noSubTitle: 'Over 7.5 runs scored',
+      eventTitle: 'Philadelphia vs Atlanta: Total Runs',
+      sport: 'Baseball',
+      isSport: true,
+      source: 'tags',
+    };
+    const e = newBetEmbed(bet({ market_ticker: totals.marketTicker, side: 'no' }), totals).embeds![0]!;
+    expect(e.description).toContain('Philadelphia vs Atlanta: Total Runs');
+    expect(e.description).toContain('Over 7.5 runs scored');
+    expect(e.description!.match(/Over 7\.5 runs scored/g)).toHaveLength(1);
+  });
+
   it('appends the Kalshi strike/line subtitle for totals markets', () => {
     const totals: MarketInfo = {
       marketTicker: 'KXMLBTOTAL-26JUL212005DETCHC-8',
