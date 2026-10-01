@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { embedSize, importSummaryEmbed, leaderboardEmbed, newBetEmbed, opsAlertEmbed, parseComboLegs, settlementEmbed, userBetsEmbed } from '../src/discord/embeds.js';
 import type { ImportedBet } from '../src/importPositions.js';
 import { DiscordPoster } from '../src/discord/poster.js';
@@ -439,6 +439,92 @@ describe('DiscordPoster', () => {
     expect(n).toBe(2);
   });
 
+  it('parks for a long retry_after and does not probe again until it elapses', async () => {
+    let n = 0;
+    const saved: number[] = [];
+    const started = Date.now();
+    const poster = new DiscordPoster({
+      botToken: 't',
+      channelId: '123456789012345678',
+      minGapMs: 0,
+      banThresholdMs: 500,
+      setPausedUntil: (until) => {
+        saved.push(until);
+      },
+      fetchImpl: (async () => {
+        n++;
+        if (n === 1) return new Response(JSON.stringify({ retry_after: 0.8, global: true }), { status: 429 });
+        return new Response(JSON.stringify({ id: 'ok' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(await poster.post({ content: 'x' })).toBe('ok');
+    expect(n).toBe(2);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(saved[0]).toBeGreaterThan(started);
+    expect(saved.at(-1)).toBe(0);
+  });
+
+  it('does not probe a multi-hour ban after 60 seconds, including a queued backlog', async () => {
+    const started = Date.now();
+    let clock = started;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const sleeps: number[] = [];
+    const saved: number[] = [];
+    let n = 0;
+    try {
+      const poster = new DiscordPoster({
+        botToken: 't',
+        channelId: '123456789012345678',
+        minGapMs: 0,
+        setPausedUntil: (until) => {
+          saved.push(until);
+        },
+        sleepImpl: async (ms) => {
+          sleeps.push(ms);
+          // The backlog must still be waiting when the ban sleep starts.
+          expect(n).toBe(1);
+          clock += ms;
+        },
+        fetchImpl: (async () => {
+          n++;
+          if (n === 1) return new Response(JSON.stringify({ retry_after: 36_377 }), { status: 429 });
+          return new Response(JSON.stringify({ id: `ok-${n}` }), { status: 200 });
+        }) as typeof fetch,
+      });
+      const [first, second] = await Promise.all([
+        poster.post({ content: 'backlog-a' }),
+        poster.post({ content: 'backlog-b' }),
+      ]);
+      expect(first).toBe('ok-2');
+      expect(second).toBe('ok-3');
+      expect(n).toBe(3);
+      expect(sleeps).toEqual([36_377_000 + 250]);
+      expect(saved[0]).toBe(started + 36_377_000 + 250);
+      expect(saved.at(-1)).toBe(0);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not post while a previous ban is still in effect', async () => {
+    let n = 0;
+    const until = Date.now() + 400;
+    const poster = new DiscordPoster({
+      botToken: 't',
+      channelId: '123456789012345678',
+      minGapMs: 0,
+      getPausedUntil: () => until,
+      fetchImpl: (async () => {
+        n++;
+        return new Response(JSON.stringify({ id: 'ok' }), { status: 200 });
+      }) as typeof fetch,
+    });
+    const started = Date.now();
+    expect(await poster.post({ content: 'x' })).toBe('ok');
+    expect(n).toBe(1);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(350);
+  });
+
   it('skips Discord HTTP entirely when postingEnabled is false', async () => {
     let n = 0;
     const poster = new DiscordPoster({
@@ -467,10 +553,17 @@ describe('parseDiscord429', () => {
     expect(parsed.waitMs).toBe(Math.ceil(2 * 1000) + 250);
   });
 
-  it('caps absurd multi-hour retry_after values', async () => {
+  it('honors a multi-hour retry_after instead of probing early', async () => {
     const { parseDiscord429 } = await import('../src/discord/poster.js');
     const res = new Response(JSON.stringify({ retry_after: 36_377 }), { status: 429 });
     const parsed = await parseDiscord429(res);
-    expect(parsed.waitMs).toBe(60_000);
+    expect(parsed.waitMs).toBe(36_377_000 + 250);
+  });
+
+  it('caps only corrupt retry_after values beyond a day', async () => {
+    const { parseDiscord429 } = await import('../src/discord/poster.js');
+    const res = new Response(JSON.stringify({ retry_after: 10_000_000 }), { status: 429 });
+    const parsed = await parseDiscord429(res);
+    expect(parsed.waitMs).toBe(24 * 60 * 60 * 1000);
   });
 });

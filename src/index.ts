@@ -159,6 +159,8 @@ class App implements TrackerController {
       channelId: cfg.discordChannelId,
       apiBase: cfg.discordApiBase,
       postingEnabled: cfg.discordPostingEnabled,
+      getPausedUntil: () => Number(this.db.getMeta('discord_paused_until_ms') ?? 0),
+      setPausedUntil: (untilMs) => this.db.setMeta('discord_paused_until_ms', String(untilMs)),
     });
     this.leaderboard = new LeaderboardService(this.db, this.poster);
     this.envUserNames = new Set(cfg.users.map((u) => u.name));

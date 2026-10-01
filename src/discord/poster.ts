@@ -12,13 +12,22 @@ export interface DiscordPosterOptions {
   /** Soft failures (network / 5xx) before giving up on one message. */
   maxRetries?: number;
   /**
-   * After a second 429, stop calling Discord for this long (default 15 min).
-   * A third 429 drops the current message and leaves the pause in place so a
-   * restart cannot stampede the API into a multi-hour ban.
+   * After a second short 429, stop calling Discord for this long (default 15 min).
+   * A third short 429 drops the current message and leaves the pause in place.
    */
   rateLimitCooldownMs?: number;
+  /**
+   * A 429 whose wait exceeds this is a ban, not a bucket limit. Park until
+   * Discord's retry_after instead of probing again. Default 15s.
+   */
+  banThresholdMs?: number;
   /** When false, post() is a no-op (no Discord HTTP). Default true. */
   postingEnabled?: boolean;
+  /** Epoch ms. A restart reads this so it does not post into an active ban. */
+  getPausedUntil?: () => number;
+  setPausedUntil?: (untilMs: number) => void;
+  /** Test hook. Production waits with timers/promises. */
+  sleepImpl?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -32,7 +41,11 @@ export class DiscordPoster {
   private readonly minGapMs: number;
   private readonly maxRetries: number;
   private readonly rateLimitCooldownMs: number;
+  private readonly banThresholdMs: number;
   private readonly postingEnabled: boolean;
+  private readonly getPausedUntil?: () => number;
+  private readonly setPausedUntil?: (untilMs: number) => void;
+  private readonly sleepImpl: (ms: number) => Promise<void>;
   private queue: Promise<void> = Promise.resolve();
   private lastSentAt = 0;
   private loggedDisabled = false;
@@ -48,7 +61,18 @@ export class DiscordPoster {
     this.minGapMs = opts.minGapMs ?? 1200; // < 5/5s with headroom
     this.maxRetries = opts.maxRetries ?? 5;
     this.rateLimitCooldownMs = opts.rateLimitCooldownMs ?? 15 * 60_000;
+    this.banThresholdMs = opts.banThresholdMs ?? 15_000;
     this.postingEnabled = opts.postingEnabled ?? true;
+    this.getPausedUntil = opts.getPausedUntil;
+    this.setPausedUntil = opts.setPausedUntil;
+    this.sleepImpl = opts.sleepImpl ?? sleep;
+    const stored = this.getPausedUntil?.() ?? 0;
+    if (Number.isFinite(stored) && stored > Date.now()) {
+      this.pausedUntil = stored;
+      log.warn('discord posting still paused from earlier rate limit', {
+        pauseMs: stored - Date.now(),
+      });
+    }
   }
 
   /** Enqueue a message; resolves with the posted message id (or null on final failure). */
@@ -79,10 +103,10 @@ export class DiscordPoster {
 
     for (;;) {
       const pauseLeft = this.pausedUntil - Date.now();
-      if (pauseLeft > 0) await sleep(pauseLeft);
+      if (pauseLeft > 0) await this.sleepImpl(pauseLeft);
 
       const gap = this.minGapMs - (Date.now() - this.lastSentAt);
-      if (gap > 0) await sleep(gap);
+      if (gap > 0) await this.sleepImpl(gap);
 
       let res: Response;
       try {
@@ -97,25 +121,34 @@ export class DiscordPoster {
           log.error('discord post failed permanently (network)', { error: String(err) });
           return null;
         }
-        await sleep(1000 * 2 ** (softFailures - 1));
+        await this.sleepImpl(1000 * 2 ** (softFailures - 1));
         continue;
       }
 
       if (res.ok) {
         this.lastSentAt = Date.now();
         this.consecutive429 = 0;
+        if (this.pausedUntil !== 0) this.armPause(0);
         const body = (await res.json()) as { id?: string };
         return body.id ?? null;
       }
 
       if (res.status === 429) {
-        this.consecutive429++;
         const { waitMs, global } = await parseDiscord429(res);
-        // One courtesy retry. A second 429 means the bucket is still closed —
-        // park the whole queue instead of probing once a minute.
+        // A long retry_after is a ban. Probing again (the old 60s cap) is what
+        // stretched a short limit into a multi-hour Cloudflare block.
+        if (waitMs >= this.banThresholdMs) {
+          this.consecutive429 = 0;
+          this.armPause(Date.now() + waitMs);
+          log.warn('discord posting paused for rate limit', { pauseMs: waitMs, global });
+          continue;
+        }
+        this.consecutive429++;
+        // One courtesy retry for a short bucket limit. A second 429 means the
+        // bucket is still closed — park the whole queue instead of probing.
         if (this.consecutive429 >= 2) {
           const pauseMs = Math.max(waitMs, this.rateLimitCooldownMs);
-          this.pausedUntil = Date.now() + pauseMs;
+          this.armPause(Date.now() + pauseMs);
           log.warn('discord posting paused after repeated rate limit', {
             pauseMs,
             attempt: this.consecutive429,
@@ -128,7 +161,7 @@ export class DiscordPoster {
           continue;
         }
         log.warn('discord rate limited', { waitMs, attempt: this.consecutive429, global });
-        await sleep(waitMs);
+        await this.sleepImpl(waitMs);
         continue;
       }
 
@@ -139,7 +172,7 @@ export class DiscordPoster {
         softFailures++;
         if (softFailures <= this.maxRetries) {
           log.warn('discord 5xx, retrying', { status: res.status, attempt: softFailures });
-          await sleep(1000 * 2 ** (softFailures - 1));
+          await this.sleepImpl(1000 * 2 ** (softFailures - 1));
           continue;
         }
       }
@@ -147,6 +180,12 @@ export class DiscordPoster {
       log.error('discord post rejected', { status: res.status, body: text.slice(0, 300) });
       return null;
     }
+  }
+
+  /** untilMs is an epoch timestamp. 0 clears a pause after a successful post. */
+  private armPause(untilMs: number): void {
+    this.pausedUntil = untilMs;
+    this.setPausedUntil?.(untilMs);
   }
 }
 
@@ -159,9 +198,10 @@ export async function parseDiscord429(res: Response): Promise<{ waitMs: number; 
     (n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0,
   );
   const seconds = candidates.length > 0 ? Math.max(...candidates) : 1;
-  // Cap so a Cloudflare-style multi-hour retry_after cannot freeze the post queue
-  // (and starve slash-command replies that share the bot token).
-  const MAX_WAIT_MS = 60_000;
+  // Honor a real ban (production has seen ~10h). Only clamp garbage values so a
+  // corrupt retry_after cannot park the queue for weeks. Probing earlier is what
+  // extends the ban; slash commands use a separate client and are not blocked here.
+  const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
   const waitMs = Math.min(MAX_WAIT_MS, Math.max(1000, Math.ceil(seconds * 1000) + 250));
   return { waitMs, global: Boolean(body.global) };
 }
