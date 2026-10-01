@@ -319,6 +319,12 @@ export interface TrackerBotOptions {
   loginAttemptTimeoutMs?: number;
 }
 
+/** Wait out a real gateway ban. A short schedule delay is only the floor. */
+export function nextGatewayDelayMs(scheduleDelayMs: number, retryAfterMs: number): number {
+  const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
+  return Math.min(MAX_WAIT_MS, Math.max(scheduleDelayMs, retryAfterMs));
+}
+
 /**
  * Logs into the Discord gateway and serves the slash commands. Everything here is
  * best-effort: if login or command registration fails, we warn and carry on — bet
@@ -327,6 +333,8 @@ export interface TrackerBotOptions {
 export class TrackerBot {
   private client: Client | null = null;
   private stopped = false;
+  /** Set when Discord tells the gateway route to wait longer than a short bucket limit. */
+  private gatewayRetryAfterMs = 0;
 
   constructor(private readonly opts: TrackerBotOptions) {}
 
@@ -362,6 +370,7 @@ export class TrackerBot {
       rest: {
         rejectOnRateLimit: (info) => {
           if (info.retryAfter <= 15_000) return false;
+          this.gatewayRetryAfterMs = info.retryAfter;
           log.warn('discord gateway rate limited; not waiting it out', {
             retryAfterMs: info.retryAfter,
             route: info.route,
@@ -407,8 +416,11 @@ export class TrackerBot {
         await client.destroy().catch(() => undefined);
         if (this.client === client) this.client = null;
         if (this.stopped) return;
-        const delay = delays[Math.min(attempt, delays.length - 1)];
+        const scheduleDelay = delays[Math.min(attempt, delays.length - 1)] ?? 30_000;
+        const delay = nextGatewayDelayMs(scheduleDelay, this.gatewayRetryAfterMs);
+        this.gatewayRetryAfterMs = 0;
         attempt++;
+        log.warn('discord gateway login retry scheduled', { delayMs: delay });
         await sleep(delay);
       }
     }

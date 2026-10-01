@@ -10,6 +10,7 @@ import {
   handleStatus,
   handleSync,
   handleUnregister,
+  nextGatewayDelayMs,
   normalizePem,
   type BotDeps,
   type ThinInteraction,
@@ -336,6 +337,11 @@ describe('handleBets', () => {
     await bot.start();
     expect(n).toBe(2);
     await bot.stop();
+  });
+
+  it('waits out a long gateway retry_after instead of probing early', () => {
+    expect(nextGatewayDelayMs(30_000, 2_401_050)).toBe(2_401_050);
+    expect(nextGatewayDelayMs(30_000, 0)).toBe(30_000);
   });
 
   it('relays the not-found error for an unknown name', async () => {
