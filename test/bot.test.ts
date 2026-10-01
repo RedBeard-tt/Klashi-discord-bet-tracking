@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Client } from 'discord.js';
 import {
+  TrackerBot,
   disambiguateName,
   handleBets,
   handleLeaderboard,
@@ -305,6 +307,35 @@ describe('handleBets', () => {
     await handleBets(i, { restBase: 'x', controller });
     expect(i.edits.at(-1)!.toLowerCase()).toContain('no tracked bets yet for alice');
     expect(i.editEmbeds).toHaveLength(0);
+  });
+
+  it('retries gateway login after a rate-limit rejection', async () => {
+    let n = 0;
+    const bot = new TrackerBot({
+      botToken: 't',
+      deps: { restBase: 'https://example.test', controller: fakeController() },
+      loginRetryDelaysMs: [10],
+      loginAttemptTimeoutMs: 1_000,
+      clientFactory: () => {
+        const attempt = ++n;
+        return {
+          once() {
+            return this;
+          },
+          on() {
+            return this;
+          },
+          async login() {
+            if (attempt === 1) throw new Error('You are being rate limited.');
+            return 't';
+          },
+          async destroy() {},
+        } as unknown as Client;
+      },
+    });
+    await bot.start();
+    expect(n).toBe(2);
+    await bot.stop();
   });
 
   it('relays the not-found error for an unknown name', async () => {

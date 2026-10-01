@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   ActionRowBuilder,
   Client,
@@ -310,8 +311,12 @@ export interface TrackerBotOptions {
   botToken: string;
   guildId?: string;
   deps: BotDeps;
-  /** Injectable for tests; defaults to a real discord.js Client. */
+  /** Injectable for tests; defaults to a real discord.js Client. Called again on each login retry. */
   clientFactory?: () => Client;
+  /** Waits between failed gateway logins. The last value repeats. */
+  loginRetryDelaysMs?: number[];
+  /** How long one login attempt may take before it is abandoned. */
+  loginAttemptTimeoutMs?: number;
 }
 
 /**
@@ -321,55 +326,109 @@ export interface TrackerBotOptions {
  */
 export class TrackerBot {
   private client: Client | null = null;
+  private stopped = false;
 
   constructor(private readonly opts: TrackerBotOptions) {}
 
   async start(): Promise<void> {
-    try {
-      const client = this.opts.clientFactory
-        ? this.opts.clientFactory()
-        : new Client({ intents: [GatewayIntentBits.Guilds] });
-      this.client = client;
-
-      client.once(Events.ClientReady, (ready) => {
-        void this.registerCommands(ready).catch((err) =>
-          log.warn('slash command registration failed; slash commands unavailable', { error: String(err) }),
-        );
-      });
-      client.on(Events.InteractionCreate, (interaction) =>
-        void this.route(interaction).catch((err) => log.error('interaction handler failed', { error: String(err) })),
-      );
-
-      // Bound login so a stuck Discord identify cannot block Kalshi listeners forever.
-      const login = client.login(this.opts.botToken).then(() => {
-        log.info('discord gateway connected');
-      });
-      const timedOut = await Promise.race([
-        login.then(() => false),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 20_000)),
-      ]);
-      if (timedOut) {
-        log.warn('discord gateway login still pending after 20s; continuing startup (commands may lag)');
-        void login.catch((err) =>
-          log.warn('discord gateway login failed; slash commands unavailable (bet posting still works)', {
-            error: String(err),
-          }),
-        );
-      }
-    } catch (err) {
-      log.warn('discord gateway login failed; slash commands unavailable (bet posting still works)', {
-        error: String(err),
-      });
+    const pending = this.loginLoop();
+    const timeoutMs = this.opts.loginAttemptTimeoutMs ?? 20_000;
+    // Bound the first attempt so a stuck Discord identify cannot block Kalshi listeners.
+    const connected = await Promise.race([pending.then(() => true), sleep(timeoutMs).then(() => false)]);
+    if (!connected) {
+      log.warn('discord gateway login still pending after 20s; continuing startup (commands may lag)');
     }
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     try {
       await this.client?.destroy();
     } catch {
       /* already gone */
     }
     this.client = null;
+  }
+
+  /**
+   * discord.js waits out the full retry_after on GET /gateway/bot inside login().
+   * A long ban there never resolves, so slash commands stay dead while channel
+   * posts (a separate HTTP client) keep working. Reject that wait and try again.
+   */
+  private createClient(): Client {
+    if (this.opts.clientFactory) return this.opts.clientFactory();
+    return new Client({
+      intents: [GatewayIntentBits.Guilds],
+      rest: {
+        rejectOnRateLimit: (info) => {
+          if (info.retryAfter <= 15_000) return false;
+          log.warn('discord gateway rate limited; not waiting it out', {
+            retryAfterMs: info.retryAfter,
+            route: info.route,
+            global: info.global,
+          });
+          return true;
+        },
+      },
+    });
+  }
+
+  private wireClient(client: Client): void {
+    client.once(Events.ClientReady, (ready) => {
+      void this.registerCommands(ready).catch((err) =>
+        log.warn('slash command registration failed; slash commands unavailable', { error: String(err) }),
+      );
+    });
+    client.on(Events.InteractionCreate, (interaction) =>
+      void this.route(interaction).catch((err) => log.error('interaction handler failed', { error: String(err) })),
+    );
+  }
+
+  private async loginLoop(): Promise<void> {
+    const delays = this.opts.loginRetryDelaysMs ?? [30_000, 60_000, 120_000, 300_000];
+    let attempt = 0;
+    while (!this.stopped) {
+      const client = this.createClient();
+      this.client = client;
+      this.wireClient(client);
+      try {
+        await this.loginOnce(client);
+        if (this.stopped) {
+          await client.destroy().catch(() => undefined);
+          return;
+        }
+        log.info('discord gateway connected');
+        return;
+      } catch (err) {
+        log.warn('discord gateway login failed; slash commands unavailable until retry', {
+          attempt,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        await client.destroy().catch(() => undefined);
+        if (this.client === client) this.client = null;
+        if (this.stopped) return;
+        const delay = delays[Math.min(attempt, delays.length - 1)];
+        attempt++;
+        await sleep(delay);
+      }
+    }
+  }
+
+  private loginOnce(client: Client): Promise<string> {
+    const timeoutMs = this.opts.loginAttemptTimeoutMs ?? 20_000;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`discord gateway login timed out after ${timeoutMs}ms`)), timeoutMs);
+      client.login(this.opts.botToken).then(
+        (token) => {
+          clearTimeout(timer);
+          resolve(token);
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
   }
 
   private async registerCommands(client: Client<true>): Promise<void> {
