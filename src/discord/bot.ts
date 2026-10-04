@@ -170,8 +170,17 @@ export function buildRegisterPrompt(): {
     new ButtonBuilder().setCustomId(REGISTER_OPEN_MODAL_ID).setStyle(ButtonStyle.Primary).setLabel('I have my key'),
   );
   return {
-    content:
-      'Create an API key on Kalshi (Account → API Keys), then click **I have my key** to paste the Key ID and private key.',
+    content: [
+      '**How to get your Kalshi API key**',
+      '1. Open the link below (Profile Settings).',
+      '2. Scroll to **API Keys** → **Create New API Key**.',
+      '3. Copy the **API Key ID** shown on screen.',
+      '4. Download/save the **private key** (`.key` / PEM). Kalshi only shows it once.',
+      '',
+      '**RSA or Ed25519 PEM** — paste the full key (`BEGIN PRIVATE KEY` / `BEGIN RSA PRIVATE KEY`). New Kalshi keys are often Ed25519; older ones are usually RSA. Both work here.',
+      '',
+      'When you have both, click **I have my key**.',
+    ].join('\n'),
     components: [row],
   };
 }
@@ -185,10 +194,11 @@ export function buildRegisterModal(): ModalBuilder {
     .setPlaceholder(`Create at ${KALSHI_API_KEYS_URL}`);
   const privateKey = new TextInputBuilder()
     .setCustomId(FIELD_PRIVATE_KEY)
-    .setLabel('Kalshi Private Key (PEM)')
+    .setLabel('Private Key (RSA or Ed25519 PEM)')
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true)
-    .setMaxLength(4000); // a 2048-bit PKCS#8 PEM fits comfortably
+    .setMaxLength(4000) // a 2048-bit PKCS#8 PEM fits comfortably
+    .setPlaceholder('Paste full PEM including BEGIN/END lines');
   return new ModalBuilder()
     .setCustomId(MODAL_ID)
     .setTitle('Register your Kalshi key')

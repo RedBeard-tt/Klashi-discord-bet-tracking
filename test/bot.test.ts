@@ -146,6 +146,15 @@ describe('buildRegisterPrompt', () => {
     expect(link).toBeDefined();
     expect(link!.label).toMatch(/API Keys/i);
   });
+
+  it('explains how to find the key on Kalshi and that RSA or Ed25519 works', () => {
+    const { content } = buildRegisterPrompt();
+    expect(content).toMatch(/API Keys/i);
+    expect(content).toMatch(/Create New API Key/i);
+    expect(content).toMatch(/API Key ID/i);
+    expect(content).toMatch(/RSA/i);
+    expect(content).toMatch(/Ed25519/i);
+  });
 });
 
 describe('buildRegisterModal', () => {
