@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import {
   TrackerBot,
+  KALSHI_API_KEYS_URL,
+  buildRegisterModal,
+  buildRegisterPrompt,
   disambiguateName,
   handleBets,
   handleLeaderboard,
   handleRegisterCommand,
   handleRegisterModal,
+  handleRegisterOpenModal,
   handleStatus,
   handleSync,
   handleUnregister,
@@ -39,8 +43,10 @@ interface FakeInteraction extends ThinInteraction {
   edits: string[];
   replyEmbeds: DiscordEmbed[];
   editEmbeds: DiscordEmbed[];
+  replyComponents: unknown[];
   deferred: boolean;
   modalShown: boolean;
+  lastReplyEphemeral?: boolean;
 }
 
 function fakeInteraction(opts: {
@@ -56,8 +62,10 @@ function fakeInteraction(opts: {
     edits: [] as string[],
     replyEmbeds: [] as DiscordEmbed[],
     editEmbeds: [] as DiscordEmbed[],
+    replyComponents: [] as unknown[],
     deferred: false,
     modalShown: false,
+    lastReplyEphemeral: undefined as boolean | undefined,
   };
   return {
     ...state,
@@ -68,6 +76,8 @@ function fakeInteraction(opts: {
     async reply(o) {
       if (o.content !== undefined) this.replies.push(o.content);
       if (o.embeds) this.replyEmbeds.push(...o.embeds);
+      if (o.components) this.replyComponents.push(...o.components);
+      this.lastReplyEphemeral = o.ephemeral;
     },
     async editReply(o) {
       if (o.content !== undefined) this.edits.push(o.content);
@@ -116,9 +126,42 @@ describe('disambiguateName', () => {
 });
 
 describe('handleRegisterCommand', () => {
-  it('shows the modal', async () => {
+  it('replies ephemerally with the Kalshi API Keys link and open-modal button', async () => {
     const i = fakeInteraction();
     await handleRegisterCommand(i);
+    expect(i.modalShown).toBe(false);
+    expect(i.lastReplyEphemeral).toBe(true);
+    expect(i.replies[0]).toMatch(/API key/i);
+    expect(i.replyComponents).toHaveLength(1);
+  });
+});
+
+describe('buildRegisterPrompt', () => {
+  it('includes a link button to the Kalshi API Keys page', () => {
+    const prompt = buildRegisterPrompt();
+    const row = prompt.components[0]!.toJSON() as {
+      components: Array<{ style: number; url?: string; label?: string }>;
+    };
+    const link = row.components.find((c) => c.url === KALSHI_API_KEYS_URL);
+    expect(link).toBeDefined();
+    expect(link!.label).toMatch(/API Keys/i);
+  });
+});
+
+describe('buildRegisterModal', () => {
+  it('mentions the Kalshi API Keys URL in the API Key ID placeholder', () => {
+    const modal = buildRegisterModal().toJSON() as {
+      components: Array<{ components: Array<{ placeholder?: string }> }>;
+    };
+    const placeholder = modal.components[0]?.components[0]?.placeholder ?? '';
+    expect(placeholder).toContain(KALSHI_API_KEYS_URL);
+  });
+});
+
+describe('handleRegisterOpenModal', () => {
+  it('shows the modal', async () => {
+    const i = fakeInteraction();
+    await handleRegisterOpenModal(i);
     expect(i.modalShown).toBe(true);
   });
 });

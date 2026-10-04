@@ -1,6 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   Client,
   Events,
   GatewayIntentBits,
@@ -9,6 +11,7 @@ import {
   SlashCommandBuilder,
   TextInputBuilder,
   TextInputStyle,
+  type ButtonInteraction,
   type ChatInputCommandInteraction,
   type Interaction,
   type ModalSubmitInteraction,
@@ -18,8 +21,12 @@ import { log } from '../log.js';
 import type { DiscordEmbed, DiscordMessage } from './embeds.js';
 
 const MODAL_ID = 'register_modal';
+const REGISTER_OPEN_MODAL_ID = 'register_open_modal';
 const FIELD_API_KEY = 'api_key_id';
 const FIELD_PRIVATE_KEY = 'private_key';
+
+/** Official Kalshi profile page where users create API keys. */
+export const KALSHI_API_KEYS_URL = 'https://kalshi.com/account/profile';
 
 /**
  * The runtime the bot drives. Implemented by the orchestrator (src/index.ts).
@@ -93,7 +100,12 @@ export interface ThinInteraction {
   readonly fields?: { getTextInputValue(customId: string): string };
   /** Slash-command options (chat input commands only). */
   readonly options?: { getString(name: string): string | null };
-  reply(opts: { content?: string; embeds?: DiscordEmbed[]; ephemeral?: boolean }): Promise<unknown>;
+  reply(opts: {
+    content?: string;
+    embeds?: DiscordEmbed[];
+    ephemeral?: boolean;
+    components?: unknown[];
+  }): Promise<unknown>;
   editReply(opts: { content?: string; embeds?: DiscordEmbed[] }): Promise<unknown>;
   deferReply(opts: { ephemeral?: boolean }): Promise<unknown>;
   showModal(modal: unknown): Promise<unknown>;
@@ -148,12 +160,29 @@ export function slashCommands(): unknown[] {
   ].map((c) => c.toJSON());
 }
 
+/** Ephemeral `/register` prompt: link to Kalshi API Keys + button that opens the modal. */
+export function buildRegisterPrompt(): {
+  content: string;
+  components: ActionRowBuilder<ButtonBuilder>[];
+} {
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Kalshi API Keys').setURL(KALSHI_API_KEYS_URL),
+    new ButtonBuilder().setCustomId(REGISTER_OPEN_MODAL_ID).setStyle(ButtonStyle.Primary).setLabel('I have my key'),
+  );
+  return {
+    content:
+      'Create an API key on Kalshi (Account → API Keys), then click **I have my key** to paste the Key ID and private key.',
+    components: [row],
+  };
+}
+
 export function buildRegisterModal(): ModalBuilder {
   const apiKey = new TextInputBuilder()
     .setCustomId(FIELD_API_KEY)
     .setLabel('Kalshi API Key ID')
     .setStyle(TextInputStyle.Short)
-    .setRequired(true);
+    .setRequired(true)
+    .setPlaceholder(`Create at ${KALSHI_API_KEYS_URL}`);
   const privateKey = new TextInputBuilder()
     .setCustomId(FIELD_PRIVATE_KEY)
     .setLabel('Kalshi Private Key (PEM)')
@@ -171,8 +200,18 @@ export function buildRegisterModal(): ModalBuilder {
 
 // ---- interaction handlers (pure-ish; tested with fake interactions) ----
 
-/** `/register` -> present the modal (keys never travel as command options/messages). */
+/**
+ * `/register` -> ephemeral prompt with Kalshi API Keys link, then a button opens the
+ * modal (keys never travel as command options/messages). Discord modals cannot host
+ * clickable links, so the link lives on this prompt instead.
+ */
 export async function handleRegisterCommand(i: ThinInteraction): Promise<void> {
+  const prompt = buildRegisterPrompt();
+  await i.reply({ content: prompt.content, components: prompt.components, ephemeral: true });
+}
+
+/** Button from the register prompt -> present the credential modal. */
+export async function handleRegisterOpenModal(i: ThinInteraction): Promise<void> {
   await i.showModal(buildRegisterModal());
 }
 
@@ -289,7 +328,7 @@ export async function handleBets(i: ThinInteraction, deps: BotDeps): Promise<voi
 
 // ---- gateway wiring (not unit-tested; failures are non-fatal) ----
 
-function adapt(i: ChatInputCommandInteraction | ModalSubmitInteraction): ThinInteraction {
+function adapt(i: ChatInputCommandInteraction | ModalSubmitInteraction | ButtonInteraction): ThinInteraction {
   const memberDisplayName =
     i.member && typeof (i.member as { displayName?: unknown }).displayName === 'string'
       ? ((i.member as { displayName: string }).displayName)
@@ -300,10 +339,18 @@ function adapt(i: ChatInputCommandInteraction | ModalSubmitInteraction): ThinInt
     fields: i.isModalSubmit() ? { getTextInputValue: (id: string) => i.fields.getTextInputValue(id) } : undefined,
     options: i.isChatInputCommand() ? { getString: (name: string) => i.options.getString(name) } : undefined,
     reply: (opts) =>
-      i.reply({ content: opts.content, embeds: opts.embeds as never, flags: opts.ephemeral ? MessageFlags.Ephemeral : undefined }),
+      i.reply({
+        content: opts.content,
+        embeds: opts.embeds as never,
+        components: opts.components as never,
+        flags: opts.ephemeral ? MessageFlags.Ephemeral : undefined,
+      }),
     editReply: (opts) => i.editReply({ content: opts.content, embeds: opts.embeds as never }),
     deferReply: (opts) => i.deferReply({ flags: opts.ephemeral ? MessageFlags.Ephemeral : undefined }),
-    showModal: (modal) => (i as ChatInputCommandInteraction).showModal(modal as ModalBuilder),
+    showModal: (modal) => {
+      if (i.isChatInputCommand() || i.isButton()) return i.showModal(modal as ModalBuilder);
+      throw new Error('showModal is only supported on chat and button interactions');
+    },
   };
 }
 
@@ -474,6 +521,9 @@ export class TrackerBot {
         default:
           return;
       }
+    }
+    if (interaction.isButton() && interaction.customId === REGISTER_OPEN_MODAL_ID) {
+      return handleRegisterOpenModal(adapt(interaction));
     }
     if (interaction.isModalSubmit() && interaction.customId === MODAL_ID) {
       return handleRegisterModal(adapt(interaction), this.opts.deps);
