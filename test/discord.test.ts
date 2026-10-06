@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { embedSize, importSummaryEmbed, leaderboardEmbed, newBetEmbed, opsAlertEmbed, parseComboLegs, settlementEmbed, userBetsEmbed } from '../src/discord/embeds.js';
+import { embedSize, importSummaryEmbed, leaderboardEmbed, newBetEmbed, opsAlertEmbed, parseComboLegs, settlementEmbed, updateEmbed, userBetsEmbed } from '../src/discord/embeds.js';
 import type { ImportedBet } from '../src/importPositions.js';
 import { DiscordPoster } from '../src/discord/poster.js';
 import type { BetRow, LeaderboardRow } from '../src/db/index.js';
@@ -251,6 +251,28 @@ describe('settlementEmbed', () => {
     ).embeds![0]!;
     expect(e.description).toContain('Ousmane Dembele: 1+');
     expect(e.description!.split('\n').length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('updateEmbed', () => {
+  it('is a gold ship post, with the title and body separate, and omits an empty body', () => {
+    const body = [
+      'This bot used to restart in silence. Those days are over, and honestly it was getting suspicious.',
+      '',
+      '**When a feature ships**',
+      'You get one gold post, like this one.',
+    ].join('\n');
+    const e = updateEmbed('the channel just got louder', body).embeds![0]!;
+    expect(e.title).toBe('🎉 the channel just got louder');
+    expect(e.description).toBe(body);
+    expect(e.description).toContain('**When a feature ships**');
+    expect(e.footer?.text).toBe('Just shipped');
+    expect(e.color).toBe(leaderboardEmbed([]).embeds![0]!.color);
+    expect(e.color).not.toBe(opsAlertEmbed('status').embeds![0]!.color);
+
+    const titleOnly = updateEmbed('show each parlay leg', '  ').embeds![0]!;
+    expect(titleOnly.title).toBe('🎉 show each parlay leg');
+    expect(titleOnly.description).toBeUndefined();
   });
 });
 

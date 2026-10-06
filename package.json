@@ -11,6 +11,7 @@
     "start": "node --env-file=.env dist/index.js",
     "test": "vitest run",
     "leaderboard": "node --env-file=.env --import tsx src/cli/leaderboard.ts",
+    "release-note": "node scripts/write-release-note.mjs",
     "migrate:encrypt-keys": "node --env-file=.env --import tsx scripts/encrypt-existing-keys.ts",
     "probe:series": "node --env-file=.env --import tsx scripts/probe-series.ts",
     "smoke:rest": "node --env-file=.env --import tsx scripts/smoke-rest.ts",

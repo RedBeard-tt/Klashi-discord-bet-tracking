@@ -213,6 +213,26 @@ export function settlementEmbed(bet: BetRow, market: MarketInfo | undefined): Di
   return { embeds: [embed] };
 }
 
+const PARTY = '\u{1F389}';
+
+/**
+ * Gold embed for a feature deploy. The commit title is the headline and the
+ * body is the description, with a little ceremony so it reads like a channel
+ * post. An empty message posts the title only.
+ */
+export function updateEmbed(title: string, message: string): DiscordMessage {
+  const description = message.trim();
+  const embed: DiscordEmbed = {
+    color: COLOR_GOLD,
+    footer: { text: 'Just shipped' },
+    timestamp: new Date().toISOString(),
+  };
+  const trimmedTitle = title.trim();
+  if (trimmedTitle) embed.title = clip(`${PARTY} ${trimmedTitle}`, 256);
+  if (description) embed.description = clip(description, 4096);
+  return { embeds: [embed] };
+}
+
 export function leaderboardEmbed(rows: LeaderboardRow[]): DiscordMessage {
   const totalNet = rows.reduce((acc, r) => acc + r.net_micro, 0);
   const totalW = rows.reduce((acc, r) => acc + r.wins, 0);

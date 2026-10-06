@@ -43,14 +43,19 @@ without a `.env` file.
 
 Using the Railway CLI (`npm install -g @railway/cli`):
 
-```powershell
-railway login
-railway init          # create a new project from this directory
-railway up            # builds the Dockerfile and deploys
-```
+Connect the GitHub repo in the Railway dashboard. `railway.json` builds from the
+`Dockerfile` and restarts on failure. A push to the watched branch redeploys on
+its own.
 
-Or connect the GitHub repo in the Railway dashboard; `railway.json` makes it build
-from the `Dockerfile` with restart policy ALWAYS.
+A tip commit whose subject starts with `feat:` posts one gold embed on the first
+boot of that deploy. Railway passes the first line of the commit message
+(`RAILWAY_GIT_COMMIT_MESSAGE`), and the text after `feat:` is the title. A `fix:`
+or other deploy restarts and posts nothing. Pushing the same commit again does
+not post a second time.
+
+`railway up` does not get those GitHub commit variables. For a CLI upload, run
+`npm run release-note` after the commit you want announced, then `railway up`,
+so the image carries the subject and the commit body.
 
 ### Persistent volume (required)
 

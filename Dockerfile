@@ -15,6 +15,11 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+# scripts/write-release-note.mjs writes this before `railway up`. The committed
+# placeholder keeps the COPY working when that script was not run. Do not ENV
+# RAILWAY_GIT_* here — an empty build-arg would hide the runtime values Railway injects.
+COPY release-note.json ./release-note.json
+ENV RELEASE_NOTE_PATH=/app/release-note.json
 
 # data dir is the mount point for the persistent volume (DB_PATH=data/bets.db).
 # Do NOT declare a Docker VOLUME here — Railway manages the mount and rejects it.

@@ -8,6 +8,7 @@ import type { NormalizedFill } from './kalshi/types.js';
 import { Classifier, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
 import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
+import { announceFeatureDeploy } from './releaseNote.js';
 import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
 import { LeaderboardService } from './leaderboard.js';
@@ -215,6 +216,17 @@ class App implements TrackerController {
       db: this.cfg.dbPath,
       envUsers: [...this.envUserNames],
       gateway: this.cfg.discordGatewayEnabled,
+    });
+
+    // After the poster exists, before any Kalshi backfill, so a feature deploy
+    // is not buried under recovered fills and a crash restart of the same SHA
+    // does not post again.
+    await announceFeatureDeploy({
+      env: process.env,
+      releaseNotePath: this.cfg.releaseNotePath,
+      getMeta: (key) => this.db.getMeta(key),
+      setMeta: (key, value) => this.db.setMeta(key, value),
+      post: (message) => this.poster.post(message),
     });
 
     // Discord gateway first so slash commands work even while Kalshi backfill posts.

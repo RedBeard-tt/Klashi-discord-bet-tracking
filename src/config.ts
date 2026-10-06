@@ -42,6 +42,9 @@ const envSchema = z.object({
   DB_PATH: z.string().default('data/bets.db'),
   RECONCILE_INTERVAL_SEC: z.coerce.number().int().positive().default(300),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  // Baked into the image by the Dockerfile. Unset locally, where release-note.json
+  // is the empty placeholder and startup posts nothing.
+  RELEASE_NOTE_PATH: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(1).optional()),
   // Encrypts private_key_pem at rest for Discord-registered users (migration 003).
   // 32 random bytes, base64-encoded: openssl rand -base64 32. Keep this OUT of the
   // SQLite volume/backup - the whole point is that DB access alone isn't enough.
@@ -69,6 +72,7 @@ export interface Config {
   reconcileIntervalSec: number;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
   encryptionKey: Buffer;
+  releaseNotePath: string;
 }
 
 /** Resolve a private key from either inline PEM contents or a file path. */
@@ -169,5 +173,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     reconcileIntervalSec: e.RECONCILE_INTERVAL_SEC,
     logLevel: e.LOG_LEVEL,
     encryptionKey: parseEncryptionKey(e.ENCRYPTION_KEY),
+    releaseNotePath: e.RELEASE_NOTE_PATH ?? 'release-note.json',
   };
 }
