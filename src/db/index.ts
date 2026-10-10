@@ -280,7 +280,7 @@ export class BetTrackerDb implements MarketCache {
     costMicro: number;
     firstFillTsMs: number;
   }): boolean {
-    const orderId = `import:${input.userName}:${input.ticker}`;
+    const orderId = `import:${input.userName}:${input.ticker}:${input.side}`;
     const now = Date.now();
     return (
       this.db
@@ -507,7 +507,7 @@ export class BetTrackerDb implements MarketCache {
       return decryptSecret(value, this.encryptionKey);
     } catch {
       if (value.includes('PRIVATE KEY')) {
-        log.warn('registered user has a plaintext (pre-encryption) stored key; will encrypt on next migrate pass');
+        log.error('registered user has a plaintext (pre-encryption) stored key; will encrypt on next migrate pass — run encryptLegacyPlaintextKeys() to fix');
         return value;
       }
       throw new Error('stored private key is neither valid ciphertext nor a recognizable PEM');

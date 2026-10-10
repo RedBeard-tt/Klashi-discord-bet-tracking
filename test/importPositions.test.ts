@@ -70,7 +70,7 @@ describe('importOpenPositions', () => {
       'Player 1',
     );
     expect(imported).toEqual([{ ticker: 'MKT-A', side: 'yes', qtyCc: 1_000, costMicro: 4_000_000 }]);
-    const bet = db.getBet('import:Player 1:MKT-A')!;
+    const bet = db.getBet('import:Player 1:MKT-A:yes')!;
     expect(bet.side).toBe('yes');
     expect(bet.open_qty_cc).toBe(1_000);
     expect(bet.cost_micro).toBe(4_000_000);
@@ -86,7 +86,7 @@ describe('importOpenPositions', () => {
       'Player 1',
     );
     expect(imported[0]).toEqual({ ticker: 'MKT-N', side: 'no', qtyCc: 500, costMicro: 3_000_000 });
-    expect(db.getBet('import:Player 1:MKT-N')!.side).toBe('no');
+    expect(db.getBet('import:Player 1:MKT-N:no')!.side).toBe('no');
   });
 
   it('skips zero positions', async () => {
@@ -112,7 +112,7 @@ describe('importOpenPositions', () => {
     );
     // remainder = 10 - 3 = 7 contracts; cost = share of $4.00 for 700/1000 = $2.80
     expect(imported).toEqual([{ ticker: 'MKT-A', side: 'yes', qtyCc: 700, costMicro: 2_800_000 }]);
-    const bet = db.getBet('import:Player 1:MKT-A')!;
+    const bet = db.getBet('import:Player 1:MKT-A:yes')!;
     expect(bet.open_qty_cc).toBe(700);
     expect(bet.cost_micro).toBe(2_800_000);
   });
@@ -125,7 +125,7 @@ describe('importOpenPositions', () => {
       'Player 1',
     );
     expect(imported).toEqual([]);
-    expect(db.getBet('import:Player 1:MKT-A')).toBeUndefined();
+    expect(db.getBet('import:Player 1:MKT-A:yes')).toBeUndefined();
   });
 
   it('grades an imported bet at settlement like any other bet (win)', async () => {
@@ -167,8 +167,8 @@ describe('importOpenPositions', () => {
     const r = db.processFill(
       buy({ orderId: 'real-2', action: 'sell', countCc: 600, side: 'yes', yesPriceMicro: 900_000, tsMs: 1_900_000_000_000 }),
     );
-    expect(r.closedBets.map((b) => b.order_id)).toEqual(['import:Player 1:MKT-A']);
-    expect(db.getBet('import:Player 1:MKT-A')!.open_qty_cc).toBe(0);
+    expect(r.closedBets.map((b) => b.order_id)).toEqual(['import:Player 1:MKT-A:yes']);
+    expect(db.getBet('import:Player 1:MKT-A:yes')!.open_qty_cc).toBe(0);
     expect(db.getBet('real-2')!.open_qty_cc).toBe(400);
   });
 });

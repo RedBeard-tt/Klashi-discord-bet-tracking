@@ -178,7 +178,7 @@ export function fillTsMs(f: RestFill): number {
     if (Number.isFinite(t)) return t;
   }
   if (typeof f.ts === 'number') return f.ts * 1000;
-  return 0;
+  throw new Error(`fill ${f.trade_id ?? f.fill_id ?? '?'} has no parseable timestamp`);
 }
 
 function backoffMs(attempt: number): number {

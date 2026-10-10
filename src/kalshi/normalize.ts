@@ -18,6 +18,9 @@ function tradedSide(action: 'buy' | 'sell', side?: MarketSide, outcomeSide?: Mar
 }
 
 function sidePriceMicro(side: MarketSide, yesPriceMicro: number): number {
+  if (yesPriceMicro < 0 || yesPriceMicro > MICRO_PER_DOLLAR) {
+    throw new Error(`yes_price out of range: ${yesPriceMicro} µ$`);
+  }
   return side === 'yes' ? yesPriceMicro : MICRO_PER_DOLLAR - yesPriceMicro;
 }
 

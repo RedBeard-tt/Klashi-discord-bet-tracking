@@ -201,7 +201,7 @@ describe('BetTrackerDb', () => {
     };
     expect(db.importPositionBet(input)).toBe(true);
     expect(db.importPositionBet(input)).toBe(false); // deterministic order_id -> INSERT OR IGNORE
-    const bet = db.getBet('import:Player 1:MKT-IMP')!;
+    const bet = db.getBet('import:Player 1:MKT-IMP:yes')!;
     expect(bet.qty_cc).toBe(1_000);
     expect(bet.open_qty_cc).toBe(1_000);
     expect(bet.cost_micro).toBe(4_000_000);
