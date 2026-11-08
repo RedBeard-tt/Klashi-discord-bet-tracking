@@ -106,6 +106,11 @@ connection state; `/bets [user]` privately shows a user's active and settled bet
 (defaults to the caller). If commands don't appear, confirm the bot was invited with the
 `applications.commands` scope and, for instant availability, set `DISCORD_GUILD_ID`.
 
+If the logs say `discord gateway login failed ... Not enough sessions remaining`, the
+bot has spent its ~1000 gateway logins for the rolling day. Every boot spends one, so a
+restart loop is what empties it. Nothing fixes this before the reset time printed in the
+error; the tracker sleeps until then and bet posting is unaffected the whole time.
+
 To load a PEM into a variable from PowerShell for pasting:
 
 ```powershell

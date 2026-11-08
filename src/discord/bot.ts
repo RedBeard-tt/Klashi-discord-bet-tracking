@@ -404,6 +404,28 @@ export function nextGatewayDelayMs(scheduleDelayMs: number, retryAfterMs: number
 }
 
 /**
+ * Discord allows a bot a fixed number of gateway identifies per rolling day and names
+ * the reset time once they are gone. Nothing changes until then, so the retry schedule
+ * has to stretch to that instant instead of probing every five minutes all day.
+ * Returns 0 for any other failure.
+ */
+export function sessionResetDelayMs(error: string, nowMs: number): number {
+  const match = /not enough sessions remaining[\s\S]*?resets at (\S+)/i.exec(error);
+  if (!match) return 0;
+  const resetMs = Date.parse(match[1] ?? '');
+  if (!Number.isFinite(resetMs) || resetMs <= nowMs) return 0;
+  // A minute past the reset, so clock skew cannot spend the first new session on a refusal.
+  return resetMs - nowMs + 60_000;
+}
+
+/** A 12-hour wait reported in seconds is unreadable in the log viewer. */
+export function describeDelayMs(ms: number): string {
+  if (ms < 2 * 60_000) return `${Math.round(ms / 1000)}s`;
+  if (ms < 2 * 60 * 60_000) return `${Math.round(ms / 60_000)} min`;
+  return `${(ms / 3_600_000).toFixed(1)} h`;
+}
+
+/**
  * Logs into the Discord gateway and serves the slash commands. Everything here is
  * best-effort: if login or command registration fails, we warn and carry on — bet
  * posting runs over REST and does not need the gateway.
@@ -501,10 +523,11 @@ export class TrackerBot {
         if (this.client === client) this.client = null;
         if (this.stopped) return;
         const scheduleDelay = delays[Math.min(attempt, delays.length - 1)] ?? 30_000;
-        const delay = nextGatewayDelayMs(scheduleDelay, this.gatewayRetryAfterMs);
+        const sessionWait = sessionResetDelayMs(reason, Date.now());
+        const delay = nextGatewayDelayMs(Math.max(scheduleDelay, sessionWait), this.gatewayRetryAfterMs);
         this.gatewayRetryAfterMs = 0;
         attempt++;
-        log.warn(`discord gateway login retry in ${Math.round(delay / 1000)}s`, { delayMs: delay });
+        log.warn(`discord gateway login retry in ${describeDelayMs(delay)}`, { delayMs: delay });
         await sleep(delay);
       }
     }

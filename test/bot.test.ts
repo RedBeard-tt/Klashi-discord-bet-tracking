@@ -15,7 +15,9 @@ import {
   handleSync,
   handleUnregister,
   describeBotToken,
+  describeDelayMs,
   nextGatewayDelayMs,
+  sessionResetDelayMs,
   normalizePem,
   type BotDeps,
   type ThinInteraction,
@@ -413,6 +415,32 @@ describe('handleBets', () => {
   it('waits out a long gateway retry_after instead of probing early', () => {
     expect(nextGatewayDelayMs(30_000, 2_401_050)).toBe(2_401_050);
     expect(nextGatewayDelayMs(30_000, 0)).toBe(30_000);
+  });
+
+  it('waits for the daily session reset instead of probing all day', () => {
+    const now = Date.parse('2026-11-08T18:03:45.462Z');
+    const err =
+      'Not enough sessions remaining to spawn 1 shards; only 0 remaining; ' +
+      'resets at 2026-11-09T06:42:11.967Z';
+    const wait = sessionResetDelayMs(err, now);
+    // The reset is ~12.6h out; a minute of padding keeps the retry off the boundary.
+    expect(wait).toBe(Date.parse('2026-11-09T06:42:11.967Z') - now + 60_000);
+    expect(nextGatewayDelayMs(Math.max(30_000, wait), 0)).toBe(wait);
+  });
+
+  it('ignores a reset time that is unparseable, missing, or already past', () => {
+    const now = Date.parse('2026-11-08T18:03:45.462Z');
+    expect(sessionResetDelayMs('An invalid token was provided.', now)).toBe(0);
+    expect(sessionResetDelayMs('Not enough sessions remaining; resets at soon', now)).toBe(0);
+    expect(
+      sessionResetDelayMs('Not enough sessions remaining; resets at 2026-11-08T00:00:00.000Z', now),
+    ).toBe(0);
+  });
+
+  it('reports a long wait in units a human reads', () => {
+    expect(describeDelayMs(30_000)).toBe('30s');
+    expect(describeDelayMs(300_000)).toBe('5 min');
+    expect(describeDelayMs(12.6 * 3_600_000)).toBe('12.6 h');
   });
 
   it('describes a bot token by shape without revealing it', () => {
