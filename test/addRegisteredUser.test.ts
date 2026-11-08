@@ -1,0 +1,67 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { addRegisteredUser } from '../src/cli/addRegisteredUser.js';
+import { BetTrackerDb } from '../src/db/index.js';
+
+const PEM = '-----BEGIN PRIVATE KEY-----\naaa\n-----END PRIVATE KEY-----';
+const DISCORD_ID = '123456789012345678';
+
+function add(db: BetTrackerDb, overrides: Partial<Parameters<typeof addRegisteredUser>[1]> = {}) {
+  return addRegisteredUser(db, {
+    discordUserId: DISCORD_ID,
+    name: 'Alex',
+    apiKeyId: 'key-aaa-111',
+    privateKeyPem: PEM,
+    nowMs: 1_700_000_000_000,
+    ...overrides,
+  });
+}
+
+describe('addRegisteredUser', () => {
+  let db: BetTrackerDb;
+  beforeEach(() => {
+    db = new BetTrackerDb(':memory:');
+  });
+
+  it('stores the key encrypted and readable back', () => {
+    const result = add(db);
+    expect(result).toMatchObject({ name: 'Alex', replaced: false, clearedRejection: false, resumesHistory: false });
+
+    const stored = db.getRegisteredUserByDiscordId(DISCORD_ID)!;
+    expect(stored.private_key_pem).toBe(PEM);
+    expect(stored.api_key_id).toBe('key-aaa-111');
+
+    const raw = db.db.prepare('SELECT private_key_pem FROM registered_users').get() as { private_key_pem: string };
+    expect(raw.private_key_pem).not.toContain('PRIVATE KEY');
+  });
+
+  it('clears a rejection so the same key id is tried again', () => {
+    db.setMeta('rejected_key_id:Alex', 'key-aaa-111');
+    db.setFillsCursorTsMs('Alex', 1_700_000_000_000);
+
+    const result = add(db);
+    expect(result.clearedRejection).toBe(true);
+    expect(result.resumesHistory).toBe(true);
+    expect(db.getMeta('rejected_key_id:Alex')).toBeUndefined();
+  });
+
+  it('replaces the key for the same Discord user and keeps the established name', () => {
+    add(db);
+    const result = add(db, { name: 'Someone Else', apiKeyId: 'key-bbb-222', privateKeyPem: `${PEM}\n` });
+    expect(result.replaced).toBe(true);
+    expect(result.name).toBe('Alex');
+    expect(db.getRegisteredUsers()).toHaveLength(1);
+    expect(db.getRegisteredUserByDiscordId(DISCORD_ID)!.api_key_id).toBe('key-bbb-222');
+  });
+
+  it('refuses a name another Discord user already has', () => {
+    add(db);
+    expect(() => add(db, { discordUserId: '223456789012345678' })).toThrow(/already registered/);
+    expect(db.getRegisteredUsers()).toHaveLength(1);
+  });
+
+  it('refuses a Discord id or a PEM that cannot be stored', () => {
+    expect(() => add(db, { discordUserId: 'nope' })).toThrow(/snowflake/);
+    expect(() => add(db, { privateKeyPem: 'not a key' })).toThrow(/PRIVATE KEY/);
+    expect(db.getRegisteredUsers()).toEqual([]);
+  });
+});
