@@ -13,7 +13,7 @@ import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
 import { LeaderboardService } from './leaderboard.js';
 import { UserManager, type ManagedPipeline } from './userManager.js';
-import { startAllUsers, type UserStartTarget } from './startUsers.js';
+import { skippedUsersAlert, startAllUsers, type UserStartTarget } from './startUsers.js';
 import { TrackerBot, disambiguateName, type ListBetsInput, type ListBetsResult, type TrackerController } from './discord/bot.js';
 
 const BACKFILL_OVERLAP_SEC = 300; // re-request 5 min of history; trade_id PK dedupes
@@ -151,6 +151,8 @@ class App implements TrackerController {
   private readonly envUserNames: Set<string>;
   private readonly postTimers = new Map<string, NodeJS.Timeout>();
   private readonly backfilledOrders = new Set<string>();
+  /** Accounts whose Kalshi key was rejected. They are not started, so one bad key cannot take the process down. */
+  private readonly rejectedUsers = new Map<string, 'env' | 'registered'>();
 
   constructor(private readonly cfg: Config) {
     this.db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey);
@@ -242,17 +244,31 @@ class App implements TrackerController {
         privateKeyPem: r.private_key_pem,
       })),
     ];
-    // One 401 used to abort the loop, so a later missing key never appeared in the logs.
+    // A 401 used to exit the process and Railway would restart it into the same rejection.
+    // Skip those accounts instead. Any other error still aborts so a real outage is retried.
     const failures = await startAllUsers(targets, async (user) => {
       await this.manager.start(user);
     });
-    for (const failure of failures) log.error(failure.message);
-    if (failures.length > 0) {
-      throw new Error(`Kalshi rejected ${failures.map((f) => f.name).join(', ')}`);
+    const skipped = failures.filter((f) => f.credential);
+    const fatal = failures.filter((f) => !f.credential);
+    for (const failure of skipped) {
+      this.rejectedUsers.set(failure.name, failure.source);
+      log.error(failure.message);
+    }
+    if (skipped.length > 0) {
+      void this.poster.post(opsAlertEmbed(skippedUsersAlert(skipped.map((f) => f.name)))).catch((err) =>
+        log.error('rejected-key alert failed', { error: String(err) }),
+      );
+    }
+    if (fatal.length > 0) {
+      throw new Error(fatal.map((f) => f.message).join('; '));
     }
 
     this.sweepUnpostedBets(); // recover posts lost to a crash between insert and post
-    log.info('startup complete', { users: this.manager.names() });
+    log.info('startup complete', {
+      users: this.manager.names(),
+      skipped: skipped.map((f) => f.name),
+    });
   }
 
   private onUserConnected(name: string, wasDownMs: number): void {
@@ -392,6 +408,7 @@ class App implements TrackerController {
       registered_at: Date.now(),
     });
     await this.manager.start({ name, apiKeyId: input.apiKeyId, privateKeyPem: input.privateKeyPem });
+    this.rejectedUsers.delete(name);
     log.info('user registered via discord', { user: name, replaced: Boolean(existing) });
     // Always surface any currently-open positions to the whole channel on registration.
     // Idempotent (deterministic import id + overlap guard), so this never double-posts
@@ -416,17 +433,22 @@ class App implements TrackerController {
     const existing = this.db.getRegisteredUserByDiscordId(discordUserId);
     if (!existing) return null;
     this.db.deleteRegisteredUser(discordUserId); // drops the stored key; keeps bets
+    this.rejectedUsers.delete(existing.name);
     await this.manager.stop(existing.name);
     log.info('user unregistered via discord', { user: existing.name });
     return existing.name;
   }
 
-  statusList(): { name: string; source: 'env' | 'registered'; connected: boolean }[] {
-    return this.manager.list().map((p) => ({
+  statusList(): { name: string; source: 'env' | 'registered'; connected: boolean; keyRejected?: boolean }[] {
+    const live = this.manager.list().map((p) => ({
       name: p.name,
-      source: this.envUserNames.has(p.name) ? 'env' : 'registered',
+      source: this.envUserNames.has(p.name) ? ('env' as const) : ('registered' as const),
       connected: p.isConnected,
     }));
+    const paused = [...this.rejectedUsers.entries()]
+      .filter(([name]) => !this.manager.has(name))
+      .map(([name, source]) => ({ name, source, connected: false, keyRejected: true as const }));
+    return [...live, ...paused];
   }
 
   /** All display names that could have tracked bets: env + registered + tracked + historical. */

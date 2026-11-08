@@ -315,6 +315,15 @@ describe('handleStatus', () => {
     expect(msg).toContain('Bob (registered): disconnected');
   });
 
+  it('tells a rejected key to re-register', async () => {
+    const controller = fakeController({
+      statusList: vi.fn(() => [{ name: 'Cara', source: 'registered', connected: false, keyRejected: true }]),
+    });
+    const i = fakeInteraction();
+    await handleStatus(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)).toContain('Cara (registered): key rejected — run /register with a new key');
+  });
+
   it('shows a friendly message when nobody is tracked', async () => {
     const controller = fakeController({ statusList: vi.fn(() => []) });
     const i = fakeInteraction();
