@@ -76,6 +76,7 @@ CREATE TABLE meta (
 -- cursor keys are namespaced per user:
 --   'fills_cursor_ts_ms:<userName>'    (last processed fill ts_ms for that user),
 --   'settlements_cursor_ts:<userName>' (unix seconds for min_ts param for that user)
+--   'rejected_key_id:<userName>'       (api key id Kalshi rejected; suppresses a repeat notice)
 
 CREATE TABLE fills (
   trade_id      TEXT PRIMARY KEY,          -- idempotency key
@@ -343,6 +344,14 @@ gateway/interaction surface; all channel posting still goes through `DiscordPost
 Per-user pipelines (client + fill listener + reconciler + backfill) are owned by
 `UserManager` (`src/userManager.ts`) so they can be started/stopped/replaced at
 runtime; env users and stored `registered_users` are both started at boot.
+
+**Rejected keys** (`src/rejectedKeys.ts`): a Kalshi 401 at startup pauses that one
+account instead of exiting. The boot that finds it posts one channel notice, records
+the key id under `meta['rejected_key_id:<userName>']`, and, for a registered user,
+deletes the row from `registered_users` (bets and leaderboard history stay). Later
+boots skip an account whose key id still matches that mark, so a restart does not
+repost the notice; a different key id is tried again, and a successful start clears
+the mark.
 
 **Legacy single-user compatibility:** if no `USER_1_*` vars exist but
 `KALSHI_API_KEY_ID` does, one user is built from the legacy `KALSHI_API_KEY_ID` +

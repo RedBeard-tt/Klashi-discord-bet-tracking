@@ -14,6 +14,7 @@ import { Reconciler } from './reconcile/index.js';
 import { LeaderboardService } from './leaderboard.js';
 import { UserManager, type ManagedPipeline } from './userManager.js';
 import { skippedUsersAlert, startAllUsers, type UserStartTarget } from './startUsers.js';
+import { clearRejectedKey, partitionRejectedTargets, retireRejectedKey } from './rejectedKeys.js';
 import { TrackerBot, disambiguateName, type ListBetsInput, type ListBetsResult, type TrackerController } from './discord/bot.js';
 
 const BACKFILL_OVERLAP_SEC = 300; // re-request 5 min of history; trade_id PK dedupes
@@ -244,9 +245,20 @@ class App implements TrackerController {
         privateKeyPem: r.private_key_pem,
       })),
     ];
+    // An account whose key was already announced as dead is not tried again; retrying it
+    // every restart is what used to repost the notice.
+    const { start, skipped: alreadyRejected } = partitionRejectedTargets(targets, this.db);
+    for (const target of alreadyRejected) {
+      this.rejectedUsers.set(target.name, target.source);
+      log.warn(`${target.name}: Kalshi key was rejected earlier and has not been replaced; account stays paused`, {
+        user: target.name,
+        source: target.source,
+      });
+    }
+
     // A 401 used to exit the process and Railway would restart it into the same rejection.
     // Skip those accounts instead. Any other error still aborts so a real outage is retried.
-    const failures = await startAllUsers(targets, async (user) => {
+    const failures = await startAllUsers(start, async (user) => {
       await this.manager.start(user);
     });
     const skipped = failures.filter((f) => f.credential);
@@ -254,9 +266,12 @@ class App implements TrackerController {
     for (const failure of skipped) {
       this.rejectedUsers.set(failure.name, failure.source);
       log.error(failure.message);
+      retireRejectedKey(failure, this.db);
     }
+    // A replaced key that works again is forgotten, so a later rejection is announced.
+    for (const name of this.manager.names()) clearRejectedKey(name, this.db);
     if (skipped.length > 0) {
-      void this.poster.post(opsAlertEmbed(skippedUsersAlert(skipped.map((f) => f.name)))).catch((err) =>
+      void this.poster.post(opsAlertEmbed(skippedUsersAlert(skipped))).catch((err) =>
         log.error('rejected-key alert failed', { error: String(err) }),
       );
     }
@@ -267,7 +282,7 @@ class App implements TrackerController {
     this.sweepUnpostedBets(); // recover posts lost to a crash between insert and post
     log.info('startup complete', {
       users: this.manager.names(),
-      skipped: skipped.map((f) => f.name),
+      skipped: [...this.rejectedUsers.keys()],
     });
   }
 
@@ -409,6 +424,7 @@ class App implements TrackerController {
     });
     await this.manager.start({ name, apiKeyId: input.apiKeyId, privateKeyPem: input.privateKeyPem });
     this.rejectedUsers.delete(name);
+    clearRejectedKey(name, this.db);
     log.info('user registered via discord', { user: name, replaced: Boolean(existing) });
     // Always surface any currently-open positions to the whole channel on registration.
     // Idempotent (deterministic import id + overlap guard), so this never double-posts
@@ -434,6 +450,7 @@ class App implements TrackerController {
     if (!existing) return null;
     this.db.deleteRegisteredUser(discordUserId); // drops the stored key; keeps bets
     this.rejectedUsers.delete(existing.name);
+    clearRejectedKey(existing.name, this.db);
     await this.manager.stop(existing.name);
     log.info('user unregistered via discord', { user: existing.name });
     return existing.name;

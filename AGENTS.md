@@ -28,7 +28,7 @@ One process watches each person's Kalshi fills, posts bets to Discord, grades th
 
 State is one SQLite file, `data/bets.db`, on a Railway volume mounted at `/app/data`. Do not add a Docker `VOLUME`, and do not drop root in the image. Railway owns that mount as root, and a non-root process cannot create the database (`SQLITE_CANTOPEN`). The restart policy is `ALWAYS`, and there is one replica.
 
-A Kalshi 401 skips that account: the log names them, the channel gets one notice, and `/status` shows `key rejected`. Everyone else keeps running. `details: "NOT_FOUND"` means that key id is not on the host `KALSHI_ENV` calls. `prod` is `https://external-api.kalshi.com`. A demo key against production returns this. A 5xx still exits so Railway retries it.
+A Kalshi 401 skips that account: the log names them, the channel gets one notice, and `/status` shows `key rejected`. Everyone else keeps running. That notice is posted once, not on every restart. The rejected key id is kept in `meta` (`rejected_key_id:<name>`) and a registered user's stored key is deleted, so later boots skip the account in silence. A new key id for that name is tried again, and a successful start clears the mark. `details: "NOT_FOUND"` means that key id is not on the host `KALSHI_ENV` calls. `prod` is `https://external-api.kalshi.com`. A demo key against production returns this. A 5xx still exits so Railway retries it.
 
 Slash commands (`/register`, `/unregister`, `/sync`, `/leaderboard`, `/status`, `/bets`) need the Discord gateway. Bet, settlement, and leaderboard posts go through `DiscordPoster` over REST and keep working when gateway login fails. Logs are JSON. The Railway phone view shows only `msg` until the line is expanded, so put the user name in the message text.
 

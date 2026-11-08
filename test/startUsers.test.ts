@@ -51,9 +51,27 @@ describe('startAllUsers', () => {
     expect(failures[0]!.message).toContain('database is locked');
   });
 
+  it('carries the rejected key id so the caller can stop retrying it', async () => {
+    const failures = await startAllUsers([user('Alice', 'env', 'aaaaaaaa-1111')], async () => {
+      throw new KalshiApiError(401, 'nope', '/portfolio/fills');
+    });
+    expect(failures[0]!.apiKeyId).toBe('aaaaaaaa-1111');
+  });
+
   it('names the paused accounts in the channel alert', () => {
-    expect(skippedUsersAlert(['Alice'])).toContain('Alice');
-    expect(skippedUsersAlert(['Alice'])).toContain('that account is paused');
-    expect(skippedUsersAlert(['Alice', 'Bob'])).toContain('those accounts are paused');
+    const alice = [{ name: 'Alice', source: 'env' as const }];
+    expect(skippedUsersAlert(alice)).toContain('Alice');
+    expect(skippedUsersAlert(alice)).toContain('that account is paused');
+    expect(skippedUsersAlert([...alice, { name: 'Bob', source: 'env' }])).toContain('those accounts are paused');
+  });
+
+  it('tells each kind of account how to come back', () => {
+    const env = skippedUsersAlert([{ name: 'Alice', source: 'env' }]);
+    expect(env).toContain('Replace the USER_<n> key in Railway');
+    expect(env).not.toContain('/register');
+
+    const registered = skippedUsersAlert([{ name: 'Bob', source: 'registered' }]);
+    expect(registered).toContain('stored key has been deleted');
+    expect(registered).toContain('/register');
   });
 });

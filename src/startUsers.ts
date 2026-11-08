@@ -20,18 +20,30 @@ export interface UserStartTarget {
 export interface UserStartFailure {
   name: string;
   source: UserStartTarget['source'];
+  apiKeyId: string;
   message: string;
   /** True when the key itself was rejected. Anything else should still fail startup. */
   credential: boolean;
 }
 
-/** Channel notice when one or more accounts are paused so the rest can keep running. */
-export function skippedUsersAlert(names: string[]): string {
-  const who = names.join(', ');
-  const account = names.length === 1 ? 'that account is paused' : 'those accounts are paused';
+/**
+ * Channel notice when one or more accounts are paused so the rest can keep running.
+ * It goes out once, on the boot that finds the key dead, so the fix named here is the
+ * only way back: a later restart on the same key says nothing.
+ */
+export function skippedUsersAlert(skipped: Pick<UserStartFailure, 'name' | 'source'>[]): string {
+  const who = skipped.map((s) => s.name).join(', ');
+  const account = skipped.length === 1 ? 'that account is paused' : 'those accounts are paused';
+  const fixes: string[] = [];
+  if (skipped.some((s) => s.source === 'registered')) {
+    fixes.push('The stored key has been deleted, so run /register with a new one to start tracking again.');
+  }
+  if (skipped.some((s) => s.source === 'env')) {
+    fixes.push('Replace the USER_<n> key in Railway and restart.');
+  }
   return (
     `${who}: Kalshi rejected the API key, or the stored key could not be read, so ${account}. ` +
-    'The other accounts keep tracking. Run /register with a new key, or replace the USER_<n> key in Railway and restart.'
+    `The other accounts keep tracking. ${fixes.join(' ')}`
   );
 }
 
@@ -54,6 +66,7 @@ export async function startAllUsers(
       failures.push({
         name: user.name,
         source: user.source,
+        apiKeyId: user.apiKeyId,
         message: formatUserRejection(user, err),
         credential: isKalshiAuthFailure(err),
       });

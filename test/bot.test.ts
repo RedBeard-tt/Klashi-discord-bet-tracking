@@ -321,7 +321,16 @@ describe('handleStatus', () => {
     });
     const i = fakeInteraction();
     await handleStatus(i, { restBase: 'x', controller });
-    expect(i.edits.at(-1)).toContain('Cara (registered): key rejected — run /register with a new key');
+    expect(i.edits.at(-1)).toContain('Cara (registered): key rejected and deleted — run /register with a new key');
+  });
+
+  it('points a rejected env key at Railway instead of /register', async () => {
+    const controller = fakeController({
+      statusList: vi.fn(() => [{ name: 'Dan', source: 'env', connected: false, keyRejected: true }]),
+    });
+    const i = fakeInteraction();
+    await handleStatus(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)).toContain('Dan (env): key rejected — replace the USER_<n> key in Railway and restart');
   });
 
   it('shows a friendly message when nobody is tracked', async () => {

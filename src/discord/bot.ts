@@ -316,7 +316,11 @@ export async function handleStatus(i: ThinInteraction, deps: BotDeps): Promise<v
       ? 'No users are being tracked yet. Use /register to add yourself.'
       : rows
           .map((r) => {
-            const state = r.keyRejected ? 'key rejected — run /register with a new key' : r.connected ? 'connected' : 'disconnected';
+            const rejected =
+              r.source === 'env'
+                ? 'key rejected — replace the USER_<n> key in Railway and restart'
+                : 'key rejected and deleted — run /register with a new key';
+            const state = r.keyRejected ? rejected : r.connected ? 'connected' : 'disconnected';
             return `- ${r.name} (${r.source}): ${state}`;
           })
           .join('\n');

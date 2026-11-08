@@ -122,6 +122,10 @@ export class BetTrackerDb implements MarketCache {
     this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
   }
 
+  deleteMeta(key: string): boolean {
+    return this.db.prepare('DELETE FROM meta WHERE key = ?').run(key).changes > 0;
+  }
+
   // Cursors are namespaced per user so a newly added account starts tracking from
   // its own point in time and users never share a fill/settlement watermark.
   private fillsCursorKey(userName: string): string {
@@ -587,6 +591,11 @@ export class BetTrackerDb implements MarketCache {
 
   deleteRegisteredUser(discordUserId: string): boolean {
     return this.db.prepare('DELETE FROM registered_users WHERE discord_user_id = ?').run(discordUserId).changes > 0;
+  }
+
+  /** Startup only knows the display name of the account Kalshi rejected, not its Discord id. */
+  deleteRegisteredUserByName(name: string): boolean {
+    return this.db.prepare('DELETE FROM registered_users WHERE name = ?').run(name).changes > 0;
   }
 
   // ---------- leaderboard ----------
