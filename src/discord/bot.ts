@@ -46,7 +46,7 @@ export interface TrackerController {
   /** Import the caller's pre-existing open positions. null if the caller is not registered. */
   sync(discordUserId: string): Promise<{ name: string; imported: number } | null>;
   /** Every tracked user (env + registered) with live listener connectivity. */
-  statusList(): { name: string; source: 'env' | 'registered'; connected: boolean }[];
+  statusList(): { name: string; source: 'env' | 'registered'; connected: boolean; keyRejected?: boolean }[];
   /**
    * Resolve the target user (explicit `name`, else the caller's registered name) and
    * build their tracked-bets embed. Name resolution + classifier lookups live in the
@@ -315,7 +315,10 @@ export async function handleStatus(i: ThinInteraction, deps: BotDeps): Promise<v
     rows.length === 0
       ? 'No users are being tracked yet. Use /register to add yourself.'
       : rows
-          .map((r) => `- ${r.name} (${r.source}): ${r.connected ? 'connected' : 'disconnected'}`)
+          .map((r) => {
+            const state = r.keyRejected ? 'key rejected — run /register with a new key' : r.connected ? 'connected' : 'disconnected';
+            return `- ${r.name} (${r.source}): ${state}`;
+          })
           .join('\n');
   await i.editReply({ content: body });
 }

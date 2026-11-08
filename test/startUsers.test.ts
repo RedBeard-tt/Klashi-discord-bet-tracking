@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KalshiApiError } from '../src/kalshi/client.js';
-import { startAllUsers, type UserStartTarget } from '../src/startUsers.js';
+import { skippedUsersAlert, startAllUsers, type UserStartTarget } from '../src/startUsers.js';
 
 function user(name: string, source: UserStartTarget['source'], apiKeyId: string): UserStartTarget {
   return { name, source, apiKeyId, privateKeyPem: 'pem' };
@@ -29,6 +29,7 @@ describe('startAllUsers', () => {
 
     expect(started).toEqual(['Alice', 'Bob', 'Cara']);
     expect(failures.map((f) => f.name)).toEqual(['Alice', 'Bob']);
+    expect(failures.every((f) => f.credential)).toBe(true);
     expect(failures[0]!.message).toContain('kalshi rejected Alice (env, key id starts with aaaaaaaa)');
     expect(failures[0]!.message).toContain('401');
     expect(failures[0]!.message).toContain('/portfolio/fills');
@@ -39,5 +40,20 @@ describe('startAllUsers', () => {
   it('returns no failures when every user starts', async () => {
     const failures = await startAllUsers([user('Alice', 'env', 'aaaaaaaa-1111')], async () => undefined);
     expect(failures).toEqual([]);
+  });
+
+  it('marks a non-auth error as fatal so startup still aborts', async () => {
+    const failures = await startAllUsers([user('Alice', 'env', 'aaaaaaaa-1111')], async () => {
+      throw new Error('database is locked');
+    });
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.credential).toBe(false);
+    expect(failures[0]!.message).toContain('database is locked');
+  });
+
+  it('names the paused accounts in the channel alert', () => {
+    expect(skippedUsersAlert(['Alice'])).toContain('Alice');
+    expect(skippedUsersAlert(['Alice'])).toContain('that account is paused');
+    expect(skippedUsersAlert(['Alice', 'Bob'])).toContain('those accounts are paused');
   });
 });

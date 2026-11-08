@@ -62,6 +62,22 @@ describe('UserManager', () => {
     expect(mgr.names()).toEqual(['Alice']); // still just one
   });
 
+  it('forgets a pipeline whose start throws, so a rejected key is not left running', async () => {
+    const created: FakePipeline[] = [];
+    const mgr = new UserManager<FakePipeline>((u) => {
+      const p = new FakePipeline(u.name);
+      p.start = async () => {
+        throw new Error('Kalshi API 401');
+      };
+      created.push(p);
+      return p;
+    });
+    await expect(mgr.start(cfg('Alice'))).rejects.toThrow(/401/);
+    expect(mgr.has('Alice')).toBe(false);
+    expect(mgr.names()).toEqual([]);
+    expect(created[0]!.stopped).toBe(1);
+  });
+
   it('stopAll tears down every pipeline', async () => {
     const { mgr, created } = managerWithLog();
     await mgr.start(cfg('Alice'));
