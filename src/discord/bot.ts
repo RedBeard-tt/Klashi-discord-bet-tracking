@@ -383,6 +383,20 @@ export interface TrackerBotOptions {
   loginAttemptTimeoutMs?: number;
 }
 
+/**
+ * Describe the bot token's shape without revealing it. A real token is three
+ * dot-separated segments; a quoted, `Bot `-prefixed, or truncated env var is refused
+ * with the same 401 as a reset one, and only the shape tells those apart.
+ */
+export function describeBotToken(token: string): string {
+  if (token.length === 0) return 'empty';
+  const notes = [`${token.length} chars`, `${token.split('.').length} parts`];
+  if (token !== token.trim()) notes.push('surrounding whitespace');
+  if (/^["']|["']$/.test(token)) notes.push('wrapped in quotes');
+  if (/^Bot\s/i.test(token)) notes.push("'Bot ' prefix");
+  return notes.join(', ');
+}
+
 /** Wait out a real gateway ban. A short schedule delay is only the floor. */
 export function nextGatewayDelayMs(scheduleDelayMs: number, retryAfterMs: number): number {
   const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
@@ -403,6 +417,7 @@ export class TrackerBot {
   constructor(private readonly opts: TrackerBotOptions) {}
 
   async start(): Promise<void> {
+    log.info(`discord gateway login starting (token: ${describeBotToken(this.opts.botToken)})`);
     const pending = this.loginLoop();
     const timeoutMs = this.opts.loginAttemptTimeoutMs ?? 20_000;
     // Bound the first attempt so a stuck Discord identify cannot block Kalshi listeners.
@@ -435,11 +450,11 @@ export class TrackerBot {
         rejectOnRateLimit: (info) => {
           if (info.retryAfter <= 15_000) return false;
           this.gatewayRetryAfterMs = info.retryAfter;
-          log.warn('discord gateway rate limited; not waiting it out', {
-            retryAfterMs: info.retryAfter,
-            route: info.route,
-            global: info.global,
-          });
+          log.warn(
+            `discord gateway rate limited for ${Math.round(info.retryAfter / 1000)}s on ${info.route}` +
+              `${info.global ? ' (global)' : ''}; not waiting it out`,
+            { retryAfterMs: info.retryAfter, route: info.route, global: info.global },
+          );
           return true;
         },
       },
@@ -449,7 +464,9 @@ export class TrackerBot {
   private wireClient(client: Client): void {
     client.once(Events.ClientReady, (ready) => {
       void this.registerCommands(ready).catch((err) =>
-        log.warn('slash command registration failed; slash commands unavailable', { error: String(err) }),
+        log.warn(`slash command registration failed: ${err instanceof Error ? err.message : String(err)}`, {
+          error: String(err),
+        }),
       );
     });
     client.on(Events.InteractionCreate, (interaction) =>
@@ -473,9 +490,12 @@ export class TrackerBot {
         log.info('discord gateway connected');
         return;
       } catch (err) {
-        log.warn('discord gateway login failed; slash commands unavailable until retry', {
+        // The reason belongs in the message text: the Railway phone view hides the
+        // structured fields, and this is the only place that says why commands are dead.
+        const reason = err instanceof Error ? err.message : String(err);
+        log.warn(`discord gateway login failed (attempt ${attempt + 1}): ${reason}`, {
           attempt,
-          error: err instanceof Error ? err.message : String(err),
+          error: reason,
         });
         await client.destroy().catch(() => undefined);
         if (this.client === client) this.client = null;
@@ -484,7 +504,7 @@ export class TrackerBot {
         const delay = nextGatewayDelayMs(scheduleDelay, this.gatewayRetryAfterMs);
         this.gatewayRetryAfterMs = 0;
         attempt++;
-        log.warn('discord gateway login retry scheduled', { delayMs: delay });
+        log.warn(`discord gateway login retry in ${Math.round(delay / 1000)}s`, { delayMs: delay });
         await sleep(delay);
       }
     }

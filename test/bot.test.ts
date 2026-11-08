@@ -14,6 +14,7 @@ import {
   handleStatus,
   handleSync,
   handleUnregister,
+  describeBotToken,
   nextGatewayDelayMs,
   normalizePem,
   type BotDeps,
@@ -412,6 +413,17 @@ describe('handleBets', () => {
   it('waits out a long gateway retry_after instead of probing early', () => {
     expect(nextGatewayDelayMs(30_000, 2_401_050)).toBe(2_401_050);
     expect(nextGatewayDelayMs(30_000, 0)).toBe(30_000);
+  });
+
+  it('describes a bot token by shape without revealing it', () => {
+    const real = 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GaBcDe.fFgHiJkLmNoPqRsTuVwXyZ0123456789abc';
+    expect(describeBotToken(real)).toBe(`${real.length} chars, 3 parts`);
+    expect(describeBotToken(real)).not.toContain('GaBcDe');
+    expect(describeBotToken('')).toBe('empty');
+    expect(describeBotToken(`"${real}"`)).toContain('wrapped in quotes');
+    expect(describeBotToken(`${real}\n`)).toContain('surrounding whitespace');
+    expect(describeBotToken(`Bot ${real}`)).toContain("'Bot ' prefix");
+    expect(describeBotToken('MTIzNDU2Nzg5MDEyMzQ1Njc4')).toContain('1 parts');
   });
 
   it('relays the not-found error for an unknown name', async () => {
