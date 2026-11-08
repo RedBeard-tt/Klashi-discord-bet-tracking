@@ -99,7 +99,10 @@ export class BetTrackerDb implements MarketCache {
    */
   constructor(path: string, encryptionKey: Buffer = randomBytes(32)) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseCtor(path);
+    // A redeploy can start this process while the outgoing one still holds the volume's
+    // database; its shutdown is forced at 10s. Wait that out rather than throwing
+    // SQLITE_BUSY out of the constructor, which would fail the whole deploy.
+    this.db = new DatabaseCtor(path, { timeout: 15_000 });
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = NORMAL');
     this.db.pragma('foreign_keys = ON');

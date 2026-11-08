@@ -23,6 +23,20 @@ const BACKFILL_OVERLAP_SEC = 300; // re-request 5 min of history; trade_id PK de
 const POST_DEBOUNCE_MS = 750;
 const OPS_ALERT_DOWN_MS = 2 * 60_000;
 
+/**
+ * A settlement post is fired and forgotten, and an unhandled rejection exits the
+ * process. One market lookup or one Discord reply that is not JSON must not take the
+ * tracker down with it.
+ */
+function failedSettlementPost(bet: BetRow): (err: unknown) => void {
+  return (err) =>
+    log.error(`${bet.user_name}: settlement post failed for ${bet.market_ticker}`, {
+      user: bet.user_name,
+      orderId: bet.order_id,
+      error: String(err),
+    });
+}
+
 /** Callbacks the orchestrator hands each pipeline so events flow back to the App. */
 interface PipelineDeps {
   db: BetTrackerDb;
@@ -179,7 +193,7 @@ class App implements TrackerController {
           reconcileIntervalSec: cfg.reconcileIntervalSec,
           handleFill: (fill) => this.handleFill(fill),
           importPositions: (userName, client) => this.importAndAnnounce(userName, client).then(() => undefined),
-          onSettled: (bet) => void this.postSettlement(bet),
+          onSettled: (bet) => void this.postSettlement(bet).catch(failedSettlementPost(bet)),
           onPassComplete: (count) => {
             if (count > 0) this.leaderboard.requestPost();
           },
@@ -289,12 +303,14 @@ class App implements TrackerController {
   private onUserConnected(name: string, wasDownMs: number): void {
     log.info('listening for fills', { user: name, wasDownMs });
     if (wasDownMs > OPS_ALERT_DOWN_MS) {
-      void this.poster.post(
-        opsAlertEmbed(
-          `${name}: reconnected to Kalshi after ${Math.round(wasDownMs / 60_000)} min offline. ` +
-            'Any fills from the gap are being backfilled now.',
-        ),
-      );
+      void this.poster
+        .post(
+          opsAlertEmbed(
+            `${name}: reconnected to Kalshi after ${Math.round(wasDownMs / 60_000)} min offline. ` +
+              'Any fills from the gap are being backfilled now.',
+          ),
+        )
+        .catch((err) => log.error('reconnect alert failed', { user: name, error: String(err) }));
     }
   }
 
@@ -334,7 +350,7 @@ class App implements TrackerController {
       this.schedulePost(result.bet.order_id);
     }
     // Bets fully closed by an early sell get their result posted right away
-    for (const closed of result.closedBets) void this.postSettlement(closed);
+    for (const closed of result.closedBets) void this.postSettlement(closed).catch(failedSettlementPost(closed));
     if (result.closedBets.length > 0) this.leaderboard.requestPost();
     return true;
   }
