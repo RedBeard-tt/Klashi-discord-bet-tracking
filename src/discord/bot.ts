@@ -484,6 +484,20 @@ export class TrackerBot {
   }
 
   private wireClient(client: Client): void {
+    // An EventEmitter with no 'error' listener rethrows what it emits, and an uncaught
+    // exception exits the process. discord.js emits here for every gateway and REST
+    // problem, so without this a refused login takes the whole tracker down.
+    client.on(Events.Error, (err: unknown) =>
+      log.warn(`discord gateway client error: ${err instanceof Error ? err.message : String(err)}`, {
+        error: String(err),
+      }),
+    );
+    client.on(Events.ShardError, (err: unknown, shardId: number) =>
+      log.warn(`discord shard ${shardId} error: ${err instanceof Error ? err.message : String(err)}`, {
+        shardId,
+        error: String(err),
+      }),
+    );
     client.once(Events.ClientReady, (ready) => {
       void this.registerCommands(ready).catch((err) =>
         log.warn(`slash command registration failed: ${err instanceof Error ? err.message : String(err)}`, {

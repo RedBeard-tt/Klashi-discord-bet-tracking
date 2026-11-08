@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import {
@@ -415,6 +416,30 @@ describe('handleBets', () => {
   it('waits out a long gateway retry_after instead of probing early', () => {
     expect(nextGatewayDelayMs(30_000, 2_401_050)).toBe(2_401_050);
     expect(nextGatewayDelayMs(30_000, 0)).toBe(30_000);
+  });
+
+  it('listens for client errors so an emitted one cannot crash the process', async () => {
+    let created: EventEmitter | null = null;
+    const bot = new TrackerBot({
+      botToken: 't',
+      deps: { restBase: 'https://example.test', controller: fakeController() },
+      loginAttemptTimeoutMs: 1_000,
+      clientFactory: () => {
+        const client = new EventEmitter() as EventEmitter & Record<string, unknown>;
+        client.login = async () => 't';
+        client.destroy = async () => undefined;
+        created = client;
+        return client as unknown as Client;
+      },
+    });
+    await bot.start();
+
+    // An EventEmitter with no 'error' listener rethrows whatever it emits.
+    const emitter = created as unknown as EventEmitter;
+    expect(() => emitter.emit('error', new Error('gateway refused'))).not.toThrow();
+    expect(emitter.emit('error', new Error('gateway refused'))).toBe(true);
+    expect(emitter.emit('shardError', new Error('shard died'), 0)).toBe(true);
+    await bot.stop();
   });
 
   it('waits for the daily session reset instead of probing all day', () => {
