@@ -17,7 +17,7 @@ import { loadConfig, type Config } from '../config.js';
 import { BetTrackerDb } from '../db/index.js';
 import { normalizePem } from '../discord/bot.js';
 import { KalshiClient } from '../kalshi/client.js';
-import { addRegisteredUser, promptRegisteredUser, type AddRegisteredUserInput } from './addRegisteredUser.js';
+import { addRegisteredUser, completePem, promptRegisteredUser, type AddRegisteredUserInput } from './addRegisteredUser.js';
 
 const USAGE = `Usage: node dist/cli/add-registered-user.js
        node dist/cli/add-registered-user.js --name <name> --discord-id <snowflake> --key-id <uuid> [--pem-file <path>]
@@ -61,7 +61,12 @@ async function storeUser(cfg: Config, db: BetTrackerDb, input: AddRegisteredUser
     return false;
   }
 
-  const pem = normalizePem(input.privateKeyPem);
+  const repaired = completePem(input.privateKeyPem);
+  if (!repaired) {
+    console.error('That is not a private key, so nothing was stored. Paste the whole file, including the BEGIN and END lines.');
+    return false;
+  }
+  const pem = normalizePem(repaired);
   try {
     const client = new KalshiClient({
       restBase: cfg.kalshiRestBase,
@@ -72,7 +77,10 @@ async function storeUser(cfg: Config, db: BetTrackerDb, input: AddRegisteredUser
     await client.getBalance();
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    console.error(`That key was not stored. ${detail}`);
+    const readable = /DECODER routines::unsupported/.test(detail)
+      ? 'The pasted key lost its line breaks and could not be read.'
+      : detail;
+    console.error(`That key was not stored. ${readable}`);
     return false;
   }
 

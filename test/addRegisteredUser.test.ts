@@ -1,3 +1,4 @@
+import { generateKeyPairSync, createPrivateKey } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { addRegisteredUser, completePem, promptRegisteredUser } from '../src/cli/addRegisteredUser.js';
 import { BetTrackerDb } from '../src/db/index.js';
@@ -90,6 +91,18 @@ describe('addRegisteredUser', () => {
     const pem = completePem('-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----');
     expect(pem).toBe('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----');
     expect(completePem('-----BEGIN PRIVATE KEY-----\nabc')).toBeUndefined();
+  });
+
+  it('rebuilds a key whose line breaks were stripped or turned into carriage returns', () => {
+    const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+      type: 'pkcs8',
+      format: 'pem',
+    }) as string;
+    for (const damaged of [pem.replace(/\n/g, ''), pem.replace(/\n/g, '\r'), pem.replace(/\n/g, ' ')]) {
+      const restored = completePem(damaged);
+      expect(restored).toBeDefined();
+      expect(createPrivateKey({ key: restored!, format: 'pem' }).asymmetricKeyType).toBe('rsa');
+    }
   });
 
   it('refuses a Discord id or a PEM that cannot be stored', () => {

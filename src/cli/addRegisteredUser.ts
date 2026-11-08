@@ -26,11 +26,29 @@ export interface AddRegisteredUserResult {
   resumesHistory: boolean;
 }
 
-/** A pasted key is complete once the END line is present. A literal `\n` counts too. */
+/**
+ * Turn a pasted key back into a PEM. A paste through SSH often arrives with the
+ * line breaks stripped or replaced by carriage returns, and OpenSSL then reports
+ * `DECODER routines::unsupported` for text that is still the right key.
+ */
 export function completePem(raw: string): string | undefined {
-  const pem = raw.replace(/\\n/g, '\n').trim();
-  if (!/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(pem)) return undefined;
-  return pem;
+  let text = raw.replace(/^\uFEFF/, '').replace(/\\n/g, '\n').replace(/\r/g, '\n').trim();
+  text = text.replace(/^['"]+|['"]+$/g, '');
+  text = text.replace(/(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/g, '\n$1\n');
+  text = text.replace(/(-----END [A-Z0-9 ]*PRIVATE KEY-----)/g, '\n$1\n');
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const begin = lines.findIndex((line) => line.startsWith('-----BEGIN '));
+  const end = lines.findIndex((line) => line.startsWith('-----END '));
+  if (begin < 0 || end <= begin) return undefined;
+  const body = lines
+    .slice(begin + 1, end)
+    .join('')
+    .replace(/\s+/g, '');
+  if (!body) return undefined;
+  return `${lines[begin]}\n${body}\n${lines[end]}`;
 }
 
 /**
