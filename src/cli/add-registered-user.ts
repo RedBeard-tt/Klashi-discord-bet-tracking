@@ -1,28 +1,30 @@
 /**
- * Register one Kalshi account while /register is unavailable.
+ * Register Kalshi accounts while /register is unavailable.
  *
- * Run inside the deployed container so ENCRYPTION_KEY and the volume database
- * are the production ones. A local run writes a local database.
+ * With no arguments it asks for each field, then offers to add another user.
+ * Run it inside the deployed container so ENCRYPTION_KEY and the volume database
+ * are the production ones:
  *
- *   railway ssh -- node dist/cli/add-registered-user.js \
- *     --name Alex --discord-id 123456789012345678 \
- *     --key-id <uuid> --pem-file /tmp/alex.pem
+ *   railway ssh -- node dist/cli/add-registered-user.js
  *
- * Kalshi is asked to accept the key before anything is stored. Restart the
- * service afterwards; this process does not pick the row up on its own.
+ * Flags skip the questions. Kalshi is asked to accept the key before anything is
+ * stored. Restart the service afterwards; this process does not pick the rows up.
  */
 import { readFileSync } from 'node:fs';
-import { stdin } from 'node:process';
-import { loadConfig } from '../config.js';
+import { createInterface } from 'node:readline/promises';
+import { stdin, stdout } from 'node:process';
+import { loadConfig, type Config } from '../config.js';
 import { BetTrackerDb } from '../db/index.js';
 import { normalizePem } from '../discord/bot.js';
 import { KalshiClient } from '../kalshi/client.js';
-import { addRegisteredUser } from './addRegisteredUser.js';
+import { addRegisteredUser, promptRegisteredUser, type AddRegisteredUserInput } from './addRegisteredUser.js';
 
-const USAGE = `Usage: node dist/cli/add-registered-user.js --name <name> --discord-id <snowflake> --key-id <uuid> [--pem-file <path>]
+const USAGE = `Usage: node dist/cli/add-registered-user.js
+       node dist/cli/add-registered-user.js --name <name> --discord-id <snowflake> --key-id <uuid> [--pem-file <path>]
 
-The PEM is read from --pem-file, or from stdin when that flag is omitted.
-Nothing is stored if Kalshi rejects the key.`;
+With no arguments, the command asks for the name, Discord user id, Kalshi key id,
+and private key, then asks whether to add another user. Nothing is stored if
+Kalshi rejects the key.`;
 
 function parseArgs(argv: string[]): Map<string, string | true> {
   const args = new Map<string, string | true>();
@@ -49,6 +51,59 @@ async function readPem(path: string | undefined): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** Returns false when the key was refused or the name belongs to an env account. */
+async function storeUser(cfg: Config, db: BetTrackerDb, input: AddRegisteredUserInput): Promise<boolean> {
+  const name = input.name.trim();
+  if (cfg.users.some((user) => user.name === name)) {
+    console.error(
+      `${name} is already a USER_<n> account. A registered row with that name would replace it at boot, so nothing was stored.`,
+    );
+    return false;
+  }
+
+  const pem = normalizePem(input.privateKeyPem);
+  try {
+    const client = new KalshiClient({
+      restBase: cfg.kalshiRestBase,
+      apiKeyId: input.apiKeyId.trim(),
+      privateKeyPem: pem,
+      maxRetries: 1,
+    });
+    await client.getBalance();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error(`That key was not stored. ${detail}`);
+    return false;
+  }
+
+  const result = addRegisteredUser(db, { ...input, privateKeyPem: pem });
+  const keyPrefix = input.apiKeyId.trim().slice(0, 8) || '(empty)';
+  const history = result.resumesHistory
+    ? 'existing bets and the fills cursor are kept'
+    : 'no earlier cursor, so tracking starts from the next boot';
+  const rejection = result.clearedRejection ? ' Cleared the earlier key rejection, so this key is tried again.' : '';
+  console.log(
+    `${result.replaced ? 'Updated' : 'Added'} ${result.name} (key id starts with ${keyPrefix}). ${history}.${rejection}`,
+  );
+  return true;
+}
+
+async function askUsers(cfg: Config, db: BetTrackerDb): Promise<number> {
+  const rl = createInterface({ input: stdin, output: stdout });
+  let added = 0;
+  try {
+    for (;;) {
+      const input = await promptRegisteredUser((question) => rl.question(question));
+      if (await storeUser(cfg, db, input)) added++;
+      const again = (await rl.question('Add another user? [y/N] ')).trim().toLowerCase();
+      if (again !== 'y' && again !== 'yes') break;
+    }
+  } finally {
+    rl.close();
+  }
+  return added;
+}
+
 const args = parseArgs(process.argv.slice(2));
 if (args.get('help') === true) {
   console.log(USAGE);
@@ -59,51 +114,32 @@ const name = args.get('name');
 const discordId = args.get('discord-id');
 const keyId = args.get('key-id');
 const pemFile = args.get('pem-file');
-if (typeof name !== 'string' || typeof discordId !== 'string' || typeof keyId !== 'string') {
-  console.error(USAGE);
-  process.exit(1);
-}
+const flagged = typeof name === 'string' || typeof discordId === 'string' || typeof keyId === 'string';
 
-const pem = normalizePem(await readPem(typeof pemFile === 'string' ? pemFile : undefined));
 const cfg = loadConfig();
-if (cfg.users.some((user) => user.name === name.trim())) {
-  console.error(
-    `${name} is already a USER_<n> account. A registered row with that name would replace it at boot, so nothing was stored.`,
-  );
-  process.exit(1);
-}
-
-const client = new KalshiClient({
-  restBase: cfg.kalshiRestBase,
-  apiKeyId: keyId.trim(),
-  privateKeyPem: pem,
-  maxRetries: 1,
-});
-try {
-  await client.getBalance();
-} catch (err) {
-  const detail = err instanceof Error ? err.message : String(err);
-  console.error(`Kalshi rejected that key, so nothing was stored. ${detail}`);
-  process.exit(1);
-}
-
 const db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey);
 try {
-  const result = addRegisteredUser(db, {
-    name,
-    discordUserId: discordId,
-    apiKeyId: keyId,
-    privateKeyPem: pem,
-  });
-  const keyPrefix = keyId.trim().slice(0, 8) || '(empty)';
-  const history = result.resumesHistory
-    ? 'existing bets and the fills cursor are kept'
-    : 'no earlier cursor, so tracking starts from the next boot';
-  const rejection = result.clearedRejection ? ' Cleared the earlier key rejection, so this key is tried again.' : '';
-  console.log(
-    `${result.replaced ? 'Updated' : 'Added'} ${result.name} (key id starts with ${keyPrefix}). ${history}.${rejection}`,
-  );
-  console.log('Restart the service to start tracking. Slash commands are not involved.');
+  if (!flagged) {
+    if (!stdin.isTTY) {
+      console.error(USAGE);
+      process.exit(1);
+    }
+    const added = await askUsers(cfg, db);
+    console.log(
+      added > 0
+        ? 'Restart the service to start tracking. Slash commands are not involved.'
+        : 'No users stored.',
+    );
+  } else {
+    if (typeof name !== 'string' || typeof discordId !== 'string' || typeof keyId !== 'string') {
+      console.error(USAGE);
+      process.exit(1);
+    }
+    const pem = normalizePem(await readPem(typeof pemFile === 'string' ? pemFile : undefined));
+    const stored = await storeUser(cfg, db, { name, discordUserId: discordId, apiKeyId: keyId, privateKeyPem: pem });
+    if (!stored) process.exit(1);
+    console.log('Restart the service to start tracking. Slash commands are not involved.');
+  }
 } finally {
   db.close();
 }

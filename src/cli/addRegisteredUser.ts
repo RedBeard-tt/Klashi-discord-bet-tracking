@@ -26,6 +26,52 @@ export interface AddRegisteredUserResult {
   resumesHistory: boolean;
 }
 
+/** A pasted key is complete once the END line is present. A literal `\n` counts too. */
+export function completePem(raw: string): string | undefined {
+  const pem = raw.replace(/\\n/g, '\n').trim();
+  if (!/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(pem)) return undefined;
+  return pem;
+}
+
+/**
+ * Ask for one user. `ask` is one line at a time, which is what a pasted PEM arrives as.
+ * Invalid answers are asked again.
+ */
+export async function promptRegisteredUser(
+  ask: (question: string) => Promise<string>,
+): Promise<AddRegisteredUserInput> {
+  const name = await askUntil(ask, 'Display name: ', (value) => value.trim().length > 0);
+  const discordUserId = await askUntil(
+    ask,
+    'Discord user id (right-click the person, Copy User ID): ',
+    (value) => /^\d{17,20}$/.test(value.trim()),
+    'That needs to be the 17-20 digit id. ',
+  );
+  const apiKeyId = await askUntil(ask, 'Kalshi API key id: ', (value) => value.trim().length > 0);
+
+  const lines: string[] = [];
+  let pem: string | undefined;
+  while (pem === undefined) {
+    if (lines.length > 100) throw new Error('No END PRIVATE KEY line found in what was pasted.');
+    const line = await ask(lines.length === 0 ? 'Paste the private key, including the BEGIN and END lines:\n' : '');
+    lines.push(line);
+    pem = completePem(lines.join('\n'));
+  }
+
+  return { name: name.trim(), discordUserId: discordUserId.trim(), apiKeyId: apiKeyId.trim(), privateKeyPem: pem };
+}
+
+async function askUntil(
+  ask: (question: string) => Promise<string>,
+  question: string,
+  accept: (value: string) => boolean,
+  retryPrefix = '',
+): Promise<string> {
+  let value = await ask(question);
+  while (!accept(value)) value = await ask(`${retryPrefix}${question}`);
+  return value;
+}
+
 export function addRegisteredUser(db: BetTrackerDb, input: AddRegisteredUserInput): AddRegisteredUserResult {
   const discordUserId = input.discordUserId.trim();
   if (!/^\d{17,20}$/.test(discordUserId)) {

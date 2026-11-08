@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { addRegisteredUser } from '../src/cli/addRegisteredUser.js';
+import { addRegisteredUser, completePem, promptRegisteredUser } from '../src/cli/addRegisteredUser.js';
 import { BetTrackerDb } from '../src/db/index.js';
 
 const PEM = '-----BEGIN PRIVATE KEY-----\naaa\n-----END PRIVATE KEY-----';
@@ -57,6 +57,39 @@ describe('addRegisteredUser', () => {
     add(db);
     expect(() => add(db, { discordUserId: '223456789012345678' })).toThrow(/already registered/);
     expect(db.getRegisteredUsers()).toHaveLength(1);
+  });
+
+  it('asks again when the Discord id is short, and stops the key paste at the END line', async () => {
+    const answers = [
+      'Sam',
+      '12',
+      '123456789012345678',
+      'key-ccc',
+      '-----BEGIN PRIVATE KEY-----',
+      'abc',
+      '-----END PRIVATE KEY-----',
+      'this line is not part of the key',
+    ];
+    const asked: string[] = [];
+    const input = await promptRegisteredUser(async (question) => {
+      asked.push(question);
+      const next = answers.shift();
+      if (next === undefined) throw new Error(`no answer left for: ${question}`);
+      return next;
+    });
+
+    expect(input.name).toBe('Sam');
+    expect(input.discordUserId).toBe('123456789012345678');
+    expect(input.apiKeyId).toBe('key-ccc');
+    expect(input.privateKeyPem).toBe('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----');
+    expect(answers).toEqual(['this line is not part of the key']);
+    expect(asked.some((question) => question.includes('17-20 digit'))).toBe(true);
+  });
+
+  it('accepts a one-line key that uses escaped newlines', () => {
+    const pem = completePem('-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----');
+    expect(pem).toBe('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----');
+    expect(completePem('-----BEGIN PRIVATE KEY-----\nabc')).toBeUndefined();
   });
 
   it('refuses a Discord id or a PEM that cannot be stored', () => {

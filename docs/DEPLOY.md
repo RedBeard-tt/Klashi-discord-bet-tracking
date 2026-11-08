@@ -111,21 +111,20 @@ bot has spent its ~1000 gateway logins for the rolling day. Every boot spends on
 restart loop is what empties it. Nothing fixes this before the reset time printed in the
 error; the tracker sleeps until then and bet posting is unaffected the whole time.
 
-While slash commands are down, add a user from a shell in the deployed container.
-The command checks the key with Kalshi before storing it, encrypts it the same way
-`/register` does, and clears a previous rejection for that name. Copy the PEM to
-`/tmp` (not the volume), then delete it:
+While slash commands are down, add users from a shell in the deployed container.
+The command asks for the display name, Discord user id, Kalshi key id, and private
+key, checks the key with Kalshi before storing it, encrypts it the same way
+`/register` does, and clears a previous rejection for that name. It then asks
+whether to add another user.
 
 ```powershell
-railway ssh config --alias bet-tracker
-scp .\alex.pem bet-tracker:/tmp/alex.pem
-railway ssh -- node dist/cli/add-registered-user.js --name Alex --discord-id 123456789012345678 --key-id <uuid> --pem-file /tmp/alex.pem
-railway ssh -- rm -f /tmp/alex.pem
+railway ssh -- node dist/cli/add-registered-user.js
 ```
 
 The Discord id is a snowflake: Developer Mode, right-click the person, Copy User ID.
-Reuse the revoked user's exact old name so their bets and fills cursor stay attached.
-Restart the service once both users are stored; the running process does not reload them.
+Paste the whole PEM, including the BEGIN and END lines. Reuse the revoked user's
+exact old name so their bets and fills cursor stay attached. Restart the service
+once everyone is stored; the running process does not reload them.
 
 To load a PEM into a variable from PowerShell for pasting:
 
