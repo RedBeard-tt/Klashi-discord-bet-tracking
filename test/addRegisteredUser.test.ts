@@ -1,6 +1,7 @@
 import { generateKeyPairSync, createPrivateKey } from 'node:crypto';
+import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { addRegisteredUser, completePem, promptRegisteredUser } from '../src/cli/addRegisteredUser.js';
+import { addRegisteredUser, completePem, promptRegisteredUser, readPastedPem } from '../src/cli/addRegisteredUser.js';
 import { BetTrackerDb } from '../src/db/index.js';
 
 const PEM = '-----BEGIN PRIVATE KEY-----\naaa\n-----END PRIVATE KEY-----';
@@ -91,6 +92,13 @@ describe('addRegisteredUser', () => {
     const pem = completePem('-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----');
     expect(pem).toBe('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----');
     expect(completePem('-----BEGIN PRIVATE KEY-----\nabc')).toBeUndefined();
+  });
+
+  it('reads a paste that has no Enter after the END line', async () => {
+    const input = new PassThrough();
+    const pending = readPastedPem(input, 20);
+    input.write('\x1b[200~-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\x1b[201~');
+    await expect(pending).resolves.toBe('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----');
   });
 
   it('rebuilds a key whose line breaks were stripped or turned into carriage returns', () => {

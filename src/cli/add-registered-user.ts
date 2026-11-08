@@ -17,7 +17,13 @@ import { loadConfig, type Config } from '../config.js';
 import { BetTrackerDb } from '../db/index.js';
 import { normalizePem } from '../discord/bot.js';
 import { KalshiClient } from '../kalshi/client.js';
-import { addRegisteredUser, completePem, promptRegisteredUser, type AddRegisteredUserInput } from './addRegisteredUser.js';
+import {
+  addRegisteredUser,
+  completePem,
+  promptAccountFields,
+  readPastedPem,
+  type AddRegisteredUserInput,
+} from './addRegisteredUser.js';
 
 const USAGE = `Usage: node dist/cli/add-registered-user.js
        node dist/cli/add-registered-user.js --name <name> --discord-id <snowflake> --key-id <uuid> [--pem-file <path>]
@@ -67,19 +73,27 @@ async function storeUser(cfg: Config, db: BetTrackerDb, input: AddRegisteredUser
     return false;
   }
   const pem = normalizePem(repaired);
+  console.log('Checking that key with Kalshi...');
   try {
     const client = new KalshiClient({
       restBase: cfg.kalshiRestBase,
       apiKeyId: input.apiKeyId.trim(),
       privateKeyPem: pem,
       maxRetries: 1,
+      fetchImpl: (url, init) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 20_000);
+        return fetch(url, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+      },
     });
     await client.getBalance();
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     const readable = /DECODER routines::unsupported/.test(detail)
       ? 'The pasted key lost its line breaks and could not be read.'
-      : detail;
+      : err instanceof Error && err.name === 'AbortError'
+        ? 'Kalshi did not answer within 20 seconds.'
+        : detail;
     console.error(`That key was not stored. ${readable}`);
     return false;
   }
@@ -97,17 +111,22 @@ async function storeUser(cfg: Config, db: BetTrackerDb, input: AddRegisteredUser
 }
 
 async function askUsers(cfg: Config, db: BetTrackerDb): Promise<number> {
-  const rl = createInterface({ input: stdin, output: stdout });
   let added = 0;
-  try {
-    for (;;) {
-      const input = await promptRegisteredUser((question) => rl.question(question));
-      if (await storeUser(cfg, db, input)) added++;
-      const again = (await rl.question('Add another user? [y/N] ')).trim().toLowerCase();
-      if (again !== 'y' && again !== 'yes') break;
-    }
-  } finally {
+  for (;;) {
+    const rl = createInterface({ input: stdin, output: stdout });
+    const fields = await promptAccountFields((question) => rl.question(question));
+    // Drop the line reader before the paste. It only delivers a line after Enter, so a
+    // pasted key with no trailing newline sits there forever and looks frozen.
     rl.close();
+    console.log('Paste the private key, including the BEGIN and END lines.');
+    stdin.resume();
+    const privateKeyPem = await readPastedPem(stdin);
+    stdin.pause();
+    if (await storeUser(cfg, db, { ...fields, privateKeyPem })) added++;
+    const againRl = createInterface({ input: stdin, output: stdout });
+    const again = (await againRl.question('Add another user? [y/N] ')).trim().toLowerCase();
+    againRl.close();
+    if (again !== 'y' && again !== 'yes') break;
   }
   return added;
 }

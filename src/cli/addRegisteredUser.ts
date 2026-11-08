@@ -28,11 +28,17 @@ export interface AddRegisteredUserResult {
 
 /**
  * Turn a pasted key back into a PEM. A paste through SSH often arrives with the
- * line breaks stripped or replaced by carriage returns, and OpenSSL then reports
- * `DECODER routines::unsupported` for text that is still the right key.
+ * line breaks stripped, replaced by carriage returns, or wrapped in bracketed-paste
+ * markers. OpenSSL then reports `DECODER routines::unsupported` for text that is
+ * still the right key.
  */
 export function completePem(raw: string): string | undefined {
-  let text = raw.replace(/^\uFEFF/, '').replace(/\\n/g, '\n').replace(/\r/g, '\n').trim();
+  let text = raw
+    .replace(/^\uFEFF/, '')
+    .replace(/\x1b\[[0-9;]*[~A-Za-z]/g, '')
+    .replace(/\\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trim();
   text = text.replace(/^['"]+|['"]+$/g, '');
   text = text.replace(/(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/g, '\n$1\n');
   text = text.replace(/(-----END [A-Z0-9 ]*PRIVATE KEY-----)/g, '\n$1\n');
@@ -51,13 +57,44 @@ export function completePem(raw: string): string | undefined {
   return `${lines[begin]}\n${body}\n${lines[end]}`;
 }
 
-/**
- * Ask for one user. `ask` is one line at a time, which is what a pasted PEM arrives as.
- * Invalid answers are asked again.
- */
-export async function promptRegisteredUser(
+/** Read a pasted key from a stream. Resolves once the END line has arrived and the paste goes quiet, even when the paste has no final Enter. */
+export function readPastedPem(input: NodeJS.ReadableStream, quietMs = 400): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (quiet) clearTimeout(quiet);
+      input.off('data', onData);
+      input.off('end', onEnd);
+      input.off('error', onError);
+      if (err) {
+        reject(err);
+        return;
+      }
+      const pem = completePem(buf);
+      if (!pem) reject(new Error('No END PRIVATE KEY line found in what was pasted.'));
+      else resolve(pem);
+    };
+    const onData = (chunk: Buffer | string) => {
+      buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (quiet) clearTimeout(quiet);
+      if (completePem(buf)) quiet = setTimeout(() => finish(), quietMs);
+    };
+    const onEnd = () => finish();
+    const onError = (err: Error) => finish(err);
+    input.on('data', onData);
+    input.on('end', onEnd);
+    input.on('error', onError);
+  });
+}
+
+/** Ask for the three fields that are typed, not pasted. Invalid answers are asked again. */
+export async function promptAccountFields(
   ask: (question: string) => Promise<string>,
-): Promise<AddRegisteredUserInput> {
+): Promise<Omit<AddRegisteredUserInput, 'privateKeyPem'>> {
   const name = await askUntil(ask, 'Display name: ', (value) => value.trim().length > 0);
   const discordUserId = await askUntil(
     ask,
@@ -66,6 +103,17 @@ export async function promptRegisteredUser(
     'That needs to be the 17-20 digit id. ',
   );
   const apiKeyId = await askUntil(ask, 'Kalshi API key id: ', (value) => value.trim().length > 0);
+  return { name: name.trim(), discordUserId: discordUserId.trim(), apiKeyId: apiKeyId.trim() };
+}
+
+/**
+ * Ask for one user. `ask` is one line at a time, which is what a pasted PEM arrives as.
+ * Invalid answers are asked again.
+ */
+export async function promptRegisteredUser(
+  ask: (question: string) => Promise<string>,
+): Promise<AddRegisteredUserInput> {
+  const fields = await promptAccountFields(ask);
 
   const lines: string[] = [];
   let pem: string | undefined;
@@ -76,7 +124,7 @@ export async function promptRegisteredUser(
     pem = completePem(lines.join('\n'));
   }
 
-  return { name: name.trim(), discordUserId: discordUserId.trim(), apiKeyId: apiKeyId.trim(), privateKeyPem: pem };
+  return { ...fields, privateKeyPem: pem };
 }
 
 async function askUntil(
