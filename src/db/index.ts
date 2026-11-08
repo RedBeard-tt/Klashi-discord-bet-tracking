@@ -502,15 +502,17 @@ export class BetTrackerDb implements MarketCache {
    * plaintext (rows written before encryption-at-rest was added). Startup calls
    * {@link encryptLegacyPlaintextKeys} to rewrite those rows as ciphertext.
    */
-  private decryptStoredPem(value: string): string {
+  private decryptStoredPem(value: string, userName: string): string {
     try {
       return decryptSecret(value, this.encryptionKey);
     } catch {
       if (value.includes('PRIVATE KEY')) {
-        log.warn('registered user has a plaintext (pre-encryption) stored key; will encrypt on next migrate pass');
+        log.warn('registered user has a plaintext (pre-encryption) stored key; will encrypt on next migrate pass', {
+          user: userName,
+        });
         return value;
       }
-      throw new Error('stored private key is neither valid ciphertext nor a recognizable PEM');
+      throw new Error(`stored private key for ${userName} is neither valid ciphertext nor a recognizable PEM`);
     }
   }
 
@@ -560,7 +562,7 @@ export class BetTrackerDb implements MarketCache {
 
   getRegisteredUsers(): RegisteredUser[] {
     const rows = this.db.prepare('SELECT * FROM registered_users ORDER BY registered_at').all() as RegisteredUser[];
-    return rows.map((r) => ({ ...r, private_key_pem: this.decryptStoredPem(r.private_key_pem) }));
+    return rows.map((r) => ({ ...r, private_key_pem: this.decryptStoredPem(r.private_key_pem, r.name) }));
   }
 
   getRegisteredUserByDiscordId(discordUserId: string): RegisteredUser | undefined {
@@ -568,7 +570,7 @@ export class BetTrackerDb implements MarketCache {
       | RegisteredUser
       | undefined;
     if (!row) return undefined;
-    return { ...row, private_key_pem: this.decryptStoredPem(row.private_key_pem) };
+    return { ...row, private_key_pem: this.decryptStoredPem(row.private_key_pem, row.name) };
   }
 
   upsertRegisteredUser(user: RegisteredUser): void {

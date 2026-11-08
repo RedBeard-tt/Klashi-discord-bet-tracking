@@ -13,6 +13,7 @@ import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
 import { LeaderboardService } from './leaderboard.js';
 import { UserManager, type ManagedPipeline } from './userManager.js';
+import { startAllUsers, type UserStartTarget } from './startUsers.js';
 import { TrackerBot, disambiguateName, type ListBetsInput, type ListBetsResult, type TrackerController } from './discord/bot.js';
 
 const BACKFILL_OVERLAP_SEC = 300; // re-request 5 min of history; trade_id PK dedupes
@@ -232,9 +233,22 @@ class App implements TrackerController {
     // Discord gateway first so slash commands work even while Kalshi backfill posts.
     if (this.bot) await this.bot.start();
 
-    for (const user of this.cfg.users) await this.manager.start(user);
-    for (const r of this.db.getRegisteredUsers()) {
-      await this.manager.start({ name: r.name, apiKeyId: r.api_key_id, privateKeyPem: r.private_key_pem });
+    const targets: UserStartTarget[] = [
+      ...this.cfg.users.map((user) => ({ ...user, source: 'env' as const })),
+      ...this.db.getRegisteredUsers().map((r) => ({
+        name: r.name,
+        source: 'registered' as const,
+        apiKeyId: r.api_key_id,
+        privateKeyPem: r.private_key_pem,
+      })),
+    ];
+    // One 401 used to abort the loop, so a later missing key never appeared in the logs.
+    const failures = await startAllUsers(targets, async (user) => {
+      await this.manager.start(user);
+    });
+    for (const failure of failures) log.error(failure.message);
+    if (failures.length > 0) {
+      throw new Error(`Kalshi rejected ${failures.map((f) => f.name).join(', ')}`);
     }
 
     this.sweepUnpostedBets(); // recover posts lost to a crash between insert and post
@@ -518,6 +532,7 @@ process.on('unhandledRejection', (reason) => {
 try {
   await app.start();
 } catch (err) {
-  log.error('startup failed', { error: String(err) });
+  const detail = err instanceof Error ? err.message : String(err);
+  log.error(`startup failed: ${detail}`);
   process.exit(1);
 }
