@@ -317,4 +317,39 @@ describe('Classifier', () => {
     const r = await new Classifier(client, cache).classifyMarket(ticker);
     expect(r.comboLegs).toHaveLength(2);
   });
+
+  it('keeps a stored matchup when the event lookup fails on refetch', async () => {
+    const cache = memoryCache();
+    const ticker = 'KXNFLGAME-26NOV23CINWAS-WAS';
+    cache.saveMarketInfo({
+      marketTicker: ticker,
+      sport: 'Football',
+      isSport: true,
+      source: 'tags',
+      eventTitle: 'Cincinnati vs Washington',
+      eventSubTitle: 'CIN vs WAS (Nov 23)',
+      marketTitle: 'Washington wins',
+    });
+    let eventCalls = 0;
+    const client = {
+      getMarket: async () => ({
+        market: { ticker, event_ticker: 'EVT', title: 'Washington wins', yes_sub_title: 'Washington' },
+      }),
+      getEvent: async () => {
+        eventCalls++;
+        throw new Error('500');
+      },
+      getSeries: async () => {
+        throw new Error('should not be called');
+      },
+    } as unknown as KalshiClient;
+
+    const clf = new Classifier(client, cache);
+    const r = await clf.classifyMarket(ticker);
+    expect(r.eventTitle).toBe('Cincinnati vs Washington');
+    expect(r.eventSubTitle).toBe('CIN vs WAS (Nov 23)');
+    expect(r.scope).toBe('');
+    await clf.classifyMarket(ticker);
+    expect(eventCalls).toBe(1);
+  });
 });

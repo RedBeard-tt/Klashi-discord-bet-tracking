@@ -407,6 +407,41 @@ describe('importSummaryEmbed', () => {
     expect(embedSize(e)).toBeLessThanOrEqual(6000);
   });
 
+  it('clips a long parlay on a leg boundary', () => {
+    const leg = 'Pittsburgh vs Cincinnati: 1st Half Spread · Pittsburgh wins 1H by over 7.5 points? · Nov 15';
+    const comboLegs = Array.from({ length: 49 }, (_, i) => ({
+      side: 'yes' as const,
+      text: `${leg} #${i}`,
+      marketTicker: `KXLEG-${i}`,
+    }));
+    const info = new Map([
+      ['KXMVE-LONG', { marketTicker: 'KXMVE-LONG', sport: 'Football', isSport: true, source: 'tags', comboLegs }],
+    ]);
+    const one = importSummaryEmbed(
+      'TJ',
+      [{ ticker: 'KXMVE-LONG', side: 'yes', qtyCc: 1_000, costMicro: 7_500_000 }],
+      info,
+    ).embeds![0]!;
+    expect(one.description).toContain('#0');
+    expect(one.description).toContain('…and ');
+    expect(one.description).toContain('$7.50');
+    expect(one.description).not.toContain('#48');
+    expect(one.description!.length).toBeLessThanOrEqual(4096);
+
+    const two = importSummaryEmbed(
+      'TJ',
+      [
+        { ticker: 'KXMVE-LONG', side: 'yes', qtyCc: 1_000, costMicro: 7_500_000 },
+        { ticker: 'KXMVE-LONG', side: 'no', qtyCc: 1_000, costMicro: 7_500_000 },
+      ],
+      info,
+    ).embeds![0]!;
+    expect(two.description).toContain('…and 1 more');
+    expect(two.description).toContain('$7.50');
+    expect(two.description!.endsWith('…')).toBe(false);
+    expect(two.description!.length).toBeLessThanOrEqual(4096);
+  });
+
   it('clips a huge import list to the 4096-char description limit', () => {
     const imported: ImportedBet[] = Array.from({ length: 500 }, (_, i) => ({
       ticker: `MKT-${i}`,
@@ -442,6 +477,27 @@ describe('userBetsEmbed', () => {
     expect(e.description).toContain('+$2.43');
     expect(e.description).toContain('-$1.00');
     expect(embedSize(e)).toBeLessThanOrEqual(6000);
+  });
+
+  it('keeps the start of a long parlay inside /bets', () => {
+    const leg = 'Pittsburgh vs Cincinnati: 1st Half Spread · Pittsburgh wins 1H by over 7.5 points? · Nov 15';
+    const comboLegs = Array.from({ length: 49 }, (_, i) => ({
+      side: 'yes' as const,
+      text: `${leg} #${i}`,
+      marketTicker: `KXLEG-${i}`,
+    }));
+    const e = userBetsEmbed(
+      'TJ',
+      [bet({ market_ticker: 'KXMVE-LONG', status: 'open', qty_cc: 1_000, open_qty_cc: 1_000, cost_micro: 7_500_000 })],
+      new Map([
+        ['KXMVE-LONG', { marketTicker: 'KXMVE-LONG', sport: 'Football', isSport: true, source: 'tags', comboLegs }],
+      ]),
+    ).embeds![0]!;
+    expect(e.description).toContain('#0');
+    expect(e.description).toContain('…and ');
+    expect(e.description).toContain('win +');
+    expect(e.description).not.toContain('#48');
+    expect(e.description!.length).toBeLessThanOrEqual(4096);
   });
 
   it('clips a huge bet list to the 4096-char limit and notes the remainder', () => {

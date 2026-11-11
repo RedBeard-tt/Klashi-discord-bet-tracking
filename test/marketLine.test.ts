@@ -49,14 +49,14 @@ describe('describeMarket', () => {
       }),
     ).toContain('Double Double');
 
-    expect(
-      describeMarket({
-        eventTitle: 'Seattle vs Las Vegas: 1st Touchdown',
-        marketTitle: 'Emanuel Wilson: 1st Touchdown',
-        yesSubTitle: 'Emanuel Wilson',
-        scope: 'First TD',
-      }),
-    ).toContain('1st Touchdown');
+    const td = describeMarket({
+      eventTitle: 'Seattle vs Las Vegas: 1st Touchdown',
+      marketTitle: 'Emanuel Wilson: 1st Touchdown',
+      yesSubTitle: 'Emanuel Wilson',
+      scope: 'First TD',
+    });
+    expect(td).toContain('1st Touchdown');
+    expect(td).not.toContain('First TD');
 
     expect(
       describeMarket({
@@ -66,6 +66,24 @@ describe('describeMarket', () => {
         scope: 'H2H Passing Yards',
       }),
     ).toContain('more passing yards than Bo Nix');
+  });
+
+  it('treats an abbreviated scope as the stat the title already names', () => {
+    const line = describeMarket({
+      eventTitle: 'Oklahoma City vs Portland',
+      marketTitle: 'Robert Williams III: 20+ combined points, rebounds, and assists',
+      scope: 'Pts + Reb + Ast',
+    });
+    expect(line).toContain('points, rebounds, and assists');
+    expect(line).not.toContain('Pts + Reb + Ast');
+
+    const yards = describeMarket({
+      eventTitle: 'Pittsburgh vs Cincinnati',
+      marketTitle: 'Aaron Rodgers: 375+ passing yards',
+      scope: 'Passing Yds',
+    });
+    expect(yards).toContain('375+ passing yards');
+    expect(yards).not.toContain('Passing Yds');
   });
 
   it('adds the scope when the title is only the team', () => {

@@ -121,6 +121,12 @@ function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
 /** Leave room under Discord's 4096 description cap for the stake lines under the picks. */
 const PICKS_MAX = 3800;
 
+/**
+ * A parlay pasted into one `/bets` or import line, which also carries the side
+ * and the stake. Short enough that the whole line still fits in the description.
+ */
+const QUESTION_MAX = 3000;
+
 function clipLegBlock(lines: string[], max: number): string {
   const full = lines.join('\n');
   if (full.length <= max) return full;
@@ -137,10 +143,6 @@ function clipLegBlock(lines: string[], max: number): string {
   return kept.join('\n');
 }
 
-function comboOneLiner(legs: ComboPick[]): string {
-  return legs.map((l) => `${l.side.toUpperCase()} ${l.text}`).join(` ${DOT} `);
-}
-
 /**
  * Human-readable market label. The side (YES/NO) is applied by the caller.
  * `no_sub_title` is not a second line: on sports it repeats the yes label,
@@ -152,7 +154,7 @@ function marketQuestion(
   market: MarketInfo | undefined,
 ): string {
   const legs = comboLegsOf(market);
-  if (legs) return comboOneLiner(legs);
+  if (legs) return clipLegBlock(legs.map((l) => `${l.side.toUpperCase()} ${l.text}`), QUESTION_MAX);
 
   return (
     describeMarket({
@@ -331,7 +333,7 @@ export function importSummaryEmbed(
   const embed: DiscordEmbed = {
     title: clip(`${name}'s active bets are now tracked`, 256),
     color: COLOR_BLUE,
-    description: clip(lines.join('\n') || 'No active bets.', 4096),
+    description: lines.length ? clipLegBlock(lines, 4096) : 'No active bets.',
     footer: { text: clip(`${imported.length} active bet${imported.length === 1 ? '' : 's'} imported`, 256) },
     timestamp: new Date().toISOString(),
   };

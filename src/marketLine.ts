@@ -36,10 +36,30 @@ export function tokens(s: string): string[] {
     .filter((t) => t.length > 0 && !STOP.has(t));
 }
 
+/** Short scope words and the words the titles actually use. */
+const SAME: Record<string, string> = {
+  '1st': 'first',
+  td: 'touchdown',
+  pts: 'point',
+  points: 'point',
+  reb: 'rebound',
+  rebounds: 'rebound',
+  ast: 'assist',
+  assists: 'assist',
+  yds: 'yard',
+  yards: 'yard',
+};
+
+function word(token: string): string {
+  return SAME[token] ?? token;
+}
+
 function covers(seen: Set<string>, token: string): boolean {
+  const want = word(token);
   for (const have of seen) {
-    if (have === token) return true;
-    if (have.length > 3 && token.length > 3 && (have.includes(token) || token.includes(have))) return true;
+    const got = word(have);
+    if (got === want) return true;
+    if (got.length > 3 && want.length > 3 && (got.includes(want) || want.includes(got))) return true;
   }
   return false;
 }

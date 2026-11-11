@@ -142,6 +142,12 @@ export class Classifier {
       log.warn('classification failed, using uncached fallback', { marketTicker, error: String(err) });
       return { marketTicker, sport: FALLBACK_SPORT, isSport: true, source: 'fallback' };
     }
+    // A failed event lookup must not wipe a matchup already stored. The new row
+    // still has a scope, so an event that always 404s is not fetched again.
+    if (!info.eventTitle && cached?.eventTitle) {
+      info.eventTitle = cached.eventTitle;
+      if (cached.eventSubTitle) info.eventSubTitle = cached.eventSubTitle;
+    }
     this.cache.saveMarketInfo(info);
     return info;
   }
