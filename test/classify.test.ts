@@ -184,10 +184,10 @@ describe('Classifier', () => {
 
     const r = await new Classifier(client, cache).classifyMarket(comboTicker);
     expect(r.comboLegs).toEqual([
-      { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
-      { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
-      { side: 'yes', text: 'Chiefs win', marketTicker: 'KXLEG-C' },
-      { side: 'yes', text: 'Both teams to score', marketTicker: 'KXLEG-D' },
+      { side: 'yes', text: 'Combo · Lakers ML', marketTicker: 'KXLEG-A' },
+      { side: 'no', text: 'Combo · Over 220.5', marketTicker: 'KXLEG-B' },
+      { side: 'yes', text: 'Combo · Chiefs win', marketTicker: 'KXLEG-C' },
+      { side: 'yes', text: 'Combo · Both teams to score', marketTicker: 'KXLEG-D' },
     ]);
     expect(cache.store.get(comboTicker)?.comboLegs).toHaveLength(4);
   });
@@ -252,7 +252,7 @@ describe('Classifier', () => {
 
     const r = await new Classifier(client, memoryCache()).classifyMarket(comboTicker);
     expect(r.comboLegs).toEqual([
-      { side: 'yes', text: 'Alpha', marketTicker: 'KXLEG-A' },
+      { side: 'yes', text: 'Combo · Alpha', marketTicker: 'KXLEG-A' },
       { side: 'no', text: 'KXLEG-MISS', marketTicker: 'KXLEG-MISS' },
     ]);
   });
@@ -296,6 +296,7 @@ describe('Classifier', () => {
       sport: 'Other Sports',
       isSport: true,
       source: 'fallback',
+      scope: '',
       comboLegs: [
         { side: 'yes', text: 'A', marketTicker: 'KXLEG-A' },
         { side: 'no', text: 'B', marketTicker: 'KXLEG-B' },
@@ -315,5 +316,40 @@ describe('Classifier', () => {
 
     const r = await new Classifier(client, cache).classifyMarket(ticker);
     expect(r.comboLegs).toHaveLength(2);
+  });
+
+  it('keeps a stored matchup when the event lookup fails on refetch', async () => {
+    const cache = memoryCache();
+    const ticker = 'KXNFLGAME-26NOV23CINWAS-WAS';
+    cache.saveMarketInfo({
+      marketTicker: ticker,
+      sport: 'Football',
+      isSport: true,
+      source: 'tags',
+      eventTitle: 'Cincinnati vs Washington',
+      eventSubTitle: 'CIN vs WAS (Nov 23)',
+      marketTitle: 'Washington wins',
+    });
+    let eventCalls = 0;
+    const client = {
+      getMarket: async () => ({
+        market: { ticker, event_ticker: 'EVT', title: 'Washington wins', yes_sub_title: 'Washington' },
+      }),
+      getEvent: async () => {
+        eventCalls++;
+        throw new Error('500');
+      },
+      getSeries: async () => {
+        throw new Error('should not be called');
+      },
+    } as unknown as KalshiClient;
+
+    const clf = new Classifier(client, cache);
+    const r = await clf.classifyMarket(ticker);
+    expect(r.eventTitle).toBe('Cincinnati vs Washington');
+    expect(r.eventSubTitle).toBe('CIN vs WAS (Nov 23)');
+    expect(r.scope).toBe('');
+    await clf.classifyMarket(ticker);
+    expect(eventCalls).toBe(1);
   });
 });

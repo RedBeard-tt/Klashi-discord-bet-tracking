@@ -211,15 +211,85 @@ describe('newBetEmbed', () => {
     expect(e.description!.match(/Over 7\.5 runs scored/g)).toHaveLength(1);
   });
 
-  it('does not use the YES subtitle when rendering a NO bet without noSubTitle', () => {
+  it('shows the contract on a NO bet and ignores a TBD no-label', () => {
     const e = newBetEmbed(bet({ side: 'no' }), {
       ...market,
-      yesSubTitle: 'Over 7.5 runs scored',
-      noSubTitle: undefined,
+      eventTitle: 'BTC 15 min · $73,675.90 target',
+      eventSubTitle: 'Nov 10 - 10:30PM EST to 10:45PM EST',
+      marketTitle: 'BTC price up in next 15 mins?',
+      yesSubTitle: 'Target Price: $73,675.90',
+      noSubTitle: 'Target price: TBD',
     }).embeds![0]!;
     expect(e.description).toContain('NO');
-    expect(e.description).toContain('Will the Lions beat the Packers?');
-    expect(e.description).not.toContain('Over 7.5 runs scored');
+    expect(e.description).toContain('$73,675.90');
+    expect(e.description).toContain('10:45PM');
+    expect(e.description).not.toContain('TBD');
+  });
+
+  it('posts the half, the number, and the date once', () => {
+    const e = newBetEmbed(bet(), {
+      ...market,
+      eventTitle: 'Pittsburgh vs Cincinnati: 1st Half Spread',
+      eventSubTitle: 'PIT vs CIN (Nov 15)',
+      marketTitle: 'Pittsburgh wins 1H by over 7.5 points?',
+      yesSubTitle: 'Pittsburgh wins by over 7.5 points',
+      noSubTitle: 'Pittsburgh wins by over 7.5 points',
+      scope: '1st Half Spread',
+      lineNote: '',
+    }).embeds![0]!;
+    expect(e.description).toContain('1st Half Spread');
+    expect(e.description).toContain('wins 1H by over 7.5');
+    expect(e.description).toContain('Nov 15');
+    expect(e.description).not.toContain('wins by over 7.5 points');
+  });
+
+  it('adds an overtime note the title does not carry', () => {
+    const e = newBetEmbed(bet(), {
+      ...market,
+      eventTitle: 'Pittsburgh vs Cincinnati: 2nd Half Winner',
+      marketTitle: 'Will Pittsburgh win the 2nd Half?',
+      yesSubTitle: 'Pittsburgh',
+      scope: '2nd Half Winner',
+      lineNote: 'including overtime',
+    }).embeds![0]!;
+    expect(e.description).toContain('including overtime');
+    expect(e.description).toContain('2nd Half');
+  });
+
+  it('replaces a leg saved as a ticker with the packed parlay title', () => {
+    const e = newBetEmbed(bet({ market_ticker: 'KXMVE-1' }), {
+      marketTicker: 'KXMVE-1',
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      yesSubTitle: 'yes Phoenix wins the 1st half,no Over 97.5 points',
+      comboLegs: [
+        { side: 'yes', text: 'KXLEG-MISS', marketTicker: 'KXLEG-MISS' },
+        { side: 'no', text: 'Over 97.5 points', marketTicker: 'KXLEG-B' },
+      ],
+    }).embeds![0]!;
+    expect(e.description).toContain('Phoenix wins the 1st half');
+    expect(e.description).not.toContain('KXLEG-MISS');
+    expect(e.description).toContain('Over 97.5 points');
+  });
+
+  it('clips a long parlay on a leg boundary', () => {
+    const comboLegs = Array.from({ length: 40 }, (_, i) => ({
+      side: 'yes' as const,
+      text: `Leg ${i} ${'x'.repeat(180)}`,
+      marketTicker: `KXLEG-${i}`,
+    }));
+    const e = newBetEmbed(bet({ market_ticker: 'KXMVE-LONG' }), {
+      marketTicker: 'KXMVE-LONG',
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      comboLegs,
+    }).embeds![0]!;
+    expect(e.description).toContain('…and ');
+    expect(e.description).toContain('more');
+    expect(e.description!.length).toBeLessThanOrEqual(4096);
+    expect(e.description).not.toContain('Leg 39');
   });
 });
 
@@ -338,6 +408,41 @@ describe('importSummaryEmbed', () => {
     expect(embedSize(e)).toBeLessThanOrEqual(6000);
   });
 
+  it('clips a long parlay on a leg boundary', () => {
+    const leg = 'Pittsburgh vs Cincinnati: 1st Half Spread · Pittsburgh wins 1H by over 7.5 points? · Nov 15';
+    const comboLegs = Array.from({ length: 49 }, (_, i) => ({
+      side: 'yes' as const,
+      text: `${leg} #${i}`,
+      marketTicker: `KXLEG-${i}`,
+    }));
+    const info = new Map([
+      ['KXMVE-LONG', { marketTicker: 'KXMVE-LONG', sport: 'Football', isSport: true, source: 'tags', comboLegs }],
+    ]);
+    const one = importSummaryEmbed(
+      'TJ',
+      [{ ticker: 'KXMVE-LONG', side: 'yes', qtyCc: 1_000, costMicro: 7_500_000 }],
+      info,
+    ).embeds![0]!;
+    expect(one.description).toContain('#0');
+    expect(one.description).toContain('…and ');
+    expect(one.description).toContain('$7.50');
+    expect(one.description).not.toContain('#48');
+    expect(one.description!.length).toBeLessThanOrEqual(4096);
+
+    const two = importSummaryEmbed(
+      'TJ',
+      [
+        { ticker: 'KXMVE-LONG', side: 'yes', qtyCc: 1_000, costMicro: 7_500_000 },
+        { ticker: 'KXMVE-LONG', side: 'no', qtyCc: 1_000, costMicro: 7_500_000 },
+      ],
+      info,
+    ).embeds![0]!;
+    expect(two.description).toContain('…and 1 more');
+    expect(two.description).toContain('$7.50');
+    expect(two.description!.endsWith('…')).toBe(false);
+    expect(two.description!.length).toBeLessThanOrEqual(4096);
+  });
+
   it('clips a huge import list to the 4096-char description limit', () => {
     const imported: ImportedBet[] = Array.from({ length: 500 }, (_, i) => ({
       ticker: `MKT-${i}`,
@@ -373,6 +478,27 @@ describe('userBetsEmbed', () => {
     expect(e.description).toContain('+$2.43');
     expect(e.description).toContain('-$1.00');
     expect(embedSize(e)).toBeLessThanOrEqual(6000);
+  });
+
+  it('keeps the start of a long parlay inside /bets', () => {
+    const leg = 'Pittsburgh vs Cincinnati: 1st Half Spread · Pittsburgh wins 1H by over 7.5 points? · Nov 15';
+    const comboLegs = Array.from({ length: 49 }, (_, i) => ({
+      side: 'yes' as const,
+      text: `${leg} #${i}`,
+      marketTicker: `KXLEG-${i}`,
+    }));
+    const e = userBetsEmbed(
+      'TJ',
+      [bet({ market_ticker: 'KXMVE-LONG', status: 'open', qty_cc: 1_000, open_qty_cc: 1_000, cost_micro: 7_500_000 })],
+      new Map([
+        ['KXMVE-LONG', { marketTicker: 'KXMVE-LONG', sport: 'Football', isSport: true, source: 'tags', comboLegs }],
+      ]),
+    ).embeds![0]!;
+    expect(e.description).toContain('#0');
+    expect(e.description).toContain('…and ');
+    expect(e.description).toContain('win +');
+    expect(e.description).not.toContain('#48');
+    expect(e.description!.length).toBeLessThanOrEqual(4096);
   });
 
   it('uses the real settled count and net when the list is capped', () => {

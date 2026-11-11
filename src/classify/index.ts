@@ -1,5 +1,6 @@
 import type { KalshiClient } from '../kalshi/client.js';
 import type { MveSelectedLeg, RestEvent, RestMarket, RestSeries } from '../kalshi/types.js';
+import { describeMarket, lineNoteFromRules } from '../marketLine.js';
 import { log } from '../log.js';
 import {
   FALLBACK_SPORT,
@@ -41,6 +42,15 @@ export interface MarketInfo extends Classification {
   /** Kalshi NO-side subtitle — often the same strike text on sports markets. */
   noSubTitle?: string;
   eventTitle?: string;
+  /** Kalshi event subtitle, often `PIT vs CIN (Nov 15)`. Empty string once resolved. */
+  eventSubTitle?: string;
+  /**
+   * `competition_scope` ("1st Half Winner", "Game", …).
+   * Empty string once resolved; undefined means this row was cached before line fields existed.
+   */
+  scope?: string;
+  /** Short clock note from rules_primary. Empty string once resolved and there is nothing to add. */
+  lineNote?: string;
   seriesTitle?: string;
   category?: string;
   tags?: string[] | null;
@@ -72,9 +82,36 @@ function nonempty(s: string | undefined): string | undefined {
   return t ? t : undefined;
 }
 
-/** Human-readable label for a combo leg. Prefer the YES proposition, matching old packed titles. */
-function legText(market: RestMarket): string {
-  return nonempty(market.yes_sub_title) || nonempty(market.title) || nonempty(market.no_sub_title) || market.ticker;
+function scopeOf(event: RestEvent | null | undefined): string {
+  return nonempty(event?.product_metadata?.competition_scope) ?? '';
+}
+
+/** Full line for one contract: matchup, proposition, scope, clock, date. */
+function contractLine(market: RestMarket, event: RestEvent | null): string {
+  return (
+    describeMarket({
+      eventTitle: nonempty(event?.title),
+      eventSubTitle: nonempty(event?.sub_title),
+      marketTitle: nonempty(market.title),
+      yesSubTitle: nonempty(market.yes_sub_title),
+      scope: scopeOf(event),
+      lineNote: lineNoteFromRules(market.rules_primary),
+    }) || market.ticker
+  );
+}
+
+/** A few at a time. A 40-leg parlay fired in parallel gets throttled and the legs come back as tickers. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      out[index] = await fn(items[index]!, index);
+    }
+  });
+  await Promise.all(workers);
+  return out;
 }
 
 /**
@@ -94,7 +131,7 @@ export class Classifier {
 
   async classifyMarket(marketTicker: string): Promise<MarketInfo> {
     const cached = this.cache.getMarketInfo(marketTicker);
-    if (cached && !this.staleComboCache(cached)) return cached;
+    if (cached && !this.needsResolve(cached)) return cached;
 
     let info: MarketInfo;
     try {
@@ -105,27 +142,39 @@ export class Classifier {
       log.warn('classification failed, using uncached fallback', { marketTicker, error: String(err) });
       return { marketTicker, sport: FALLBACK_SPORT, isSport: true, source: 'fallback' };
     }
+    // A failed event lookup must not wipe a matchup already stored. The new row
+    // still has a scope, so an event that always 404s is not fetched again.
+    if (!info.eventTitle && cached?.eventTitle) {
+      info.eventTitle = cached.eventTitle;
+      if (cached.eventSubTitle) info.eventSubTitle = cached.eventSubTitle;
+    }
     this.cache.saveMarketInfo(info);
     return info;
   }
 
   /**
-   * Pre-migration MVE rows were cached without comboLegs (and often without titles,
-   * once Kalshi deprecated market.title). Re-fetch those once; after a successful
-   * resolve comboLegs is always an array, so this does not loop.
+   * Rows cached before line fields existed have a null scope. MVE rows from before
+   * combo legs were stored have no comboLegs array. After a successful resolve both
+   * are set, so this does not loop.
+   * shortcut: a leg whose market 404s stays a ticker after that one refetch, upgrade if open parlays start losing leg markets.
    */
-  private staleComboCache(cached: MarketInfo): boolean {
+  private needsResolve(cached: MarketInfo): boolean {
+    if (cached.scope === undefined) return true;
     return isMveTicker(cached.marketTicker) && cached.comboLegs === undefined;
   }
 
   private async resolve(marketTicker: string): Promise<MarketInfo> {
     const { market } = await this.client.getMarket(marketTicker);
+    const events = new Map<string, RestEvent | null>();
 
     let event: RestEvent | undefined;
     let series: RestSeries | undefined;
     try {
-      ({ event } = await this.client.getEvent(market.event_ticker));
-      ({ series } = await this.client.getSeries(event.series_ticker));
+      const loaded = await this.loadEvent(market.event_ticker, events);
+      if (loaded) {
+        event = loaded;
+        ({ series } = await this.client.getSeries(event.series_ticker));
+      }
     } catch (err) {
       // Combo/sharded events often 404 on GET /events or GET /series. Keep the
       // market (and its mve_selected_legs) so Discord can still name the picks.
@@ -160,18 +209,19 @@ export class Classifier {
     }
 
     const rawLegs = Array.isArray(market.mve_selected_legs) ? market.mve_selected_legs : [];
-    const comboLegs = rawLegs.length >= 2 ? await this.resolveComboLegs(rawLegs) : [];
+    const comboLegs = rawLegs.length >= 2 ? await this.resolveComboLegs(rawLegs, events) : [];
 
     return {
       marketTicker,
       eventTicker: market.event_ticker,
       seriesTicker: event?.series_ticker,
-      // Keep title and side subtitles separate so embeds can show the question
-      // plus the strike/line (yes_sub_title is often "Over 7.5 runs scored").
       marketTitle: nonempty(market.title),
       yesSubTitle: nonempty(market.yes_sub_title),
       noSubTitle: nonempty(market.no_sub_title),
       eventTitle: nonempty(event?.title),
+      eventSubTitle: nonempty(event?.sub_title) ?? '',
+      scope: scopeOf(event),
+      lineNote: lineNoteFromRules(market.rules_primary),
       seriesTitle: series?.title,
       category,
       tags: series?.tags ?? null,
@@ -184,21 +234,34 @@ export class Classifier {
     };
   }
 
-  private async resolveComboLegs(legs: MveSelectedLeg[]): Promise<ComboLeg[]> {
-    const resolved = await Promise.all(
-      legs.map(async (leg): Promise<ComboLeg | null> => {
-        const side = asSide(leg.side);
-        const ticker = nonempty(leg.market_ticker);
-        if (!side || !ticker) return null;
-        try {
-          const { market } = await this.client.getMarket(ticker);
-          return { side, text: legText(market), marketTicker: ticker };
-        } catch (err) {
-          log.warn('combo leg lookup failed', { ticker, error: String(err) });
-          return { side, text: ticker, marketTicker: ticker };
-        }
-      }),
-    );
+  private async loadEvent(eventTicker: string, cache: Map<string, RestEvent | null>): Promise<RestEvent | null> {
+    if (!eventTicker) return null;
+    if (cache.has(eventTicker)) return cache.get(eventTicker) ?? null;
+    try {
+      const { event } = await this.client.getEvent(eventTicker);
+      cache.set(eventTicker, event);
+      return event;
+    } catch (err) {
+      log.warn('event lookup failed', { eventTicker, error: String(err) });
+      cache.set(eventTicker, null);
+      return null;
+    }
+  }
+
+  private async resolveComboLegs(legs: MveSelectedLeg[], events: Map<string, RestEvent | null>): Promise<ComboLeg[]> {
+    const resolved = await mapLimit(legs, 4, async (leg): Promise<ComboLeg | null> => {
+      const side = asSide(leg.side);
+      const ticker = nonempty(leg.market_ticker);
+      if (!side || !ticker) return null;
+      try {
+        const { market } = await this.client.getMarket(ticker);
+        const event = await this.loadEvent(market.event_ticker, events);
+        return { side, text: contractLine(market, event), marketTicker: ticker };
+      } catch (err) {
+        log.warn('combo leg lookup failed', { ticker, error: String(err) });
+        return { side, text: ticker, marketTicker: ticker };
+      }
+    });
     return resolved.filter((l): l is ComboLeg => l !== null);
   }
 }
