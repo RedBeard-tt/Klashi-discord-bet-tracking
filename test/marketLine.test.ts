@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { describeMarket, lineNoteFromRules, looksLikeTicker } from '../src/marketLine.js';
 
 describe('describeMarket', () => {
-  it('keeps the half on a moneyline and names the opponent and the date', () => {
+  it('keeps the half on a moneyline and names the opponent, without the slate date', () => {
     const line = describeMarket({
       eventTitle: 'Charlotte vs Phoenix: 1st Half Winner',
       eventSubTitle: 'CHA vs PHX (Nov 12)',
@@ -12,7 +12,7 @@ describe('describeMarket', () => {
     });
     expect(line).toContain('Charlotte vs Phoenix');
     expect(line).toContain('1st half');
-    expect(line).toContain('Nov 12');
+    expect(line).not.toContain('Nov 12');
     expect(line.match(/Phoenix/g)).toHaveLength(2);
   });
 

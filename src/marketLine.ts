@@ -70,12 +70,23 @@ function seenFrom(parts: string[]): Set<string> {
   return seen;
 }
 
-/** Parenthetical date (`(Nov 15)`), otherwise the whole subtitle. */
+/** A slate date. Kalshi puts these in parentheses on sports (`Nov 15`) and they are not the line. */
+const SLATE_DATE =
+  /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?$/i;
+
+/**
+ * Subtitle text the titles do not already carry.
+ * A parenthetical slate date is dropped. A subtitle with no parentheses is the
+ * contract window (`Nov 10 - 10:30PM EST to 10:45PM EST`) and is kept.
+ */
 export function dateHint(sub: string | undefined): string | undefined {
   const text = sub?.trim();
   if (!text) return undefined;
   const paren = text.match(/\(([^)]+)\)\s*$/);
-  return (paren?.[1] ?? text).trim();
+  if (!paren) return text;
+  const inner = paren[1]!.trim();
+  if (SLATE_DATE.test(inner)) return undefined;
+  return inner;
 }
 
 /**

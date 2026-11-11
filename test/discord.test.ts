@@ -226,7 +226,7 @@ describe('newBetEmbed', () => {
     expect(e.description).not.toContain('TBD');
   });
 
-  it('posts the half, the number, and the date once', () => {
+  it('posts the half and the number once, without the slate date', () => {
     const e = newBetEmbed(bet(), {
       ...market,
       eventTitle: 'Pittsburgh vs Cincinnati: 1st Half Spread',
@@ -239,7 +239,7 @@ describe('newBetEmbed', () => {
     }).embeds![0]!;
     expect(e.description).toContain('1st Half Spread');
     expect(e.description).toContain('wins 1H by over 7.5');
-    expect(e.description).toContain('Nov 15');
+    expect(e.description).not.toContain('Nov 15');
     expect(e.description).not.toContain('wins by over 7.5 points');
   });
 
