@@ -147,6 +147,16 @@ DELETE FROM markets;
 ALTER TABLE markets ADD COLUMN combo_legs_json TEXT;
 `,
   },
+  {
+    name: '006_market_line',
+    // Date, bet type, and clock note. NULL competition_scope means the row was
+    // cached before those fields existed, and the classifier refetches it.
+    sql: `
+ALTER TABLE markets ADD COLUMN event_sub_title TEXT;
+ALTER TABLE markets ADD COLUMN line_note TEXT;
+ALTER TABLE markets ADD COLUMN competition_scope TEXT;
+`,
+  },
 ];
 
 export function migrate(db: Database): void {

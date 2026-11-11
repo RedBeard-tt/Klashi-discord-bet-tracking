@@ -1,6 +1,7 @@
 import type { BetRow, LeaderboardRow } from '../db/index.js';
 import type { MarketInfo } from '../classify/index.js';
 import type { ImportedBet } from '../importPositions.js';
+import { describeMarket, looksLikeTicker } from '../marketLine.js';
 import { formatCc, formatMicroUsd, formatPriceMicro, proportionalShare, WIN_PAYOUT_MICRO_PER_CC } from '../money.js';
 import { netPnlMicro } from '../db/index.js';
 
@@ -93,8 +94,7 @@ type ComboPick = { side: 'yes' | 'no'; text: string };
  * Structured `mve_selected_legs` first; then the legacy comma-joined title
  * (`yes A,no B`) on market/event/yes subtitle.
  */
-function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
-  if (market?.comboLegs && market.comboLegs.length >= 2) return market.comboLegs;
+function packedLegs(market: MarketInfo | undefined): ComboPick[] | null {
   return (
     parseComboLegs(market?.marketTitle ?? '') ??
     parseComboLegs(market?.eventTitle ?? '') ??
@@ -102,40 +102,68 @@ function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
   );
 }
 
+/**
+ * Structured legs first. A leg saved as a ticker (the lookup failed) uses the
+ * packed title Kalshi already sent on the parlay, at the same index.
+ */
+function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
+  const packed = packedLegs(market);
+  if (market?.comboLegs && market.comboLegs.length >= 2) {
+    return market.comboLegs.map((leg, i) => {
+      const fallback = packed?.[i];
+      const text = looksLikeTicker(leg.text) && fallback && fallback.side === leg.side ? fallback.text : leg.text;
+      return { side: leg.side, text };
+    });
+  }
+  return packed;
+}
+
+/** Leave room under Discord's 4096 description cap for the stake lines under the picks. */
+const PICKS_MAX = 3800;
+
+function clipLegBlock(lines: string[], max: number): string {
+  const full = lines.join('\n');
+  if (full.length <= max) return full;
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const restAfter = lines.length - (i + 1);
+    const note = restAfter > 0 ? `\n\u2026and ${restAfter} more` : '';
+    if (([...kept, lines[i]].join('\n') + note).length > max) {
+      if (kept.length === 0) return lines[i]!.slice(0, Math.max(1, max - 1)) + '\u2026';
+      return [...kept, `\u2026and ${lines.length - kept.length} more`].join('\n');
+    }
+    kept.push(lines[i]!);
+  }
+  return kept.join('\n');
+}
+
 function comboOneLiner(legs: ComboPick[]): string {
   return legs.map((l) => `${l.side.toUpperCase()} ${l.text}`).join(` ${DOT} `);
 }
 
-/** True when one label already says what the other says, so we don't repeat it. */
-function sameOrContains(a: string, b: string): boolean {
-  const left = a.toLowerCase();
-  const right = b.toLowerCase();
-  return left === right || left.includes(right) || right.includes(left);
-}
-
 /**
- * Human-readable market label: the game (event title) and the strike/line.
- * Kalshi totals now set market title to just the line ("Over 7.5 runs scored")
- * and put the matchup on the event ("Philadelphia vs Atlanta: Total Runs").
- * Only the bet's own side subtitle is used — never the opposite side.
+ * Human-readable market label. The side (YES/NO) is applied by the caller.
+ * `no_sub_title` is not a second line: on sports it repeats the yes label,
+ * and on 15-minute crypto the NO label is "Target price: TBD".
  */
 function marketQuestion(
-  side: 'yes' | 'no',
+  _side: 'yes' | 'no',
   marketTicker: string,
   market: MarketInfo | undefined,
 ): string {
   const legs = comboLegsOf(market);
   if (legs) return comboOneLiner(legs);
 
-  const line = side === 'yes' ? market?.yesSubTitle : market?.noSubTitle;
-  const candidates = [market?.eventTitle, market?.marketTitle, line].filter((s): s is string => Boolean(s?.trim()));
-  const parts: string[] = [];
-  for (const part of candidates) {
-    if (parts.some((kept) => sameOrContains(kept, part))) continue;
-    parts.push(part);
-  }
-  if (parts.length === 0) return marketTicker;
-  return parts.join(` ${DOT} `);
+  return (
+    describeMarket({
+      eventTitle: market?.eventTitle,
+      eventSubTitle: market?.eventSubTitle,
+      marketTitle: market?.marketTitle,
+      yesSubTitle: market?.yesSubTitle,
+      scope: market?.scope,
+      lineNote: market?.lineNote,
+    }) || marketTicker
+  );
 }
 
 function pickLine(side: 'yes' | 'no', text: string): string {
@@ -151,7 +179,7 @@ function pickLine(side: 'yes' | 'no', text: string): string {
 function picksBlock(bet: BetRow, market: MarketInfo | undefined): { text: string; combo: boolean } {
   const legs = comboLegsOf(market);
   if (legs) {
-    return { text: legs.map((l) => pickLine(l.side, l.text)).join('\n'), combo: true };
+    return { text: clipLegBlock(legs.map((l) => pickLine(l.side, l.text)), PICKS_MAX), combo: true };
   }
   return { text: pickLine(bet.side, marketQuestion(bet.side, bet.market_ticker, market)), combo: false };
 }

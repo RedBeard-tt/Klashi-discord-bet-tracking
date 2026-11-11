@@ -350,6 +350,9 @@ describe('BetTrackerDb', () => {
       sport: 'Other Sports',
       isSport: true,
       source: 'fallback',
+      scope: '1st Half Winner',
+      lineNote: 'including overtime',
+      eventSubTitle: 'CHA vs PHX (Nov 12)',
       comboLegs: [
         { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
         { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
@@ -360,6 +363,9 @@ describe('BetTrackerDb', () => {
       { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
       { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
     ]);
+    expect(loaded?.scope).toBe('1st Half Winner');
+    expect(loaded?.lineNote).toBe('including overtime');
+    expect(loaded?.eventSubTitle).toBe('CHA vs PHX (Nov 12)');
   });
 
   it('treats missing combo_legs_json as undefined so stale KXMVE rows can refresh', () => {

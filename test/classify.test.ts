@@ -184,10 +184,10 @@ describe('Classifier', () => {
 
     const r = await new Classifier(client, cache).classifyMarket(comboTicker);
     expect(r.comboLegs).toEqual([
-      { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
-      { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
-      { side: 'yes', text: 'Chiefs win', marketTicker: 'KXLEG-C' },
-      { side: 'yes', text: 'Both teams to score', marketTicker: 'KXLEG-D' },
+      { side: 'yes', text: 'Combo · Lakers ML', marketTicker: 'KXLEG-A' },
+      { side: 'no', text: 'Combo · Over 220.5', marketTicker: 'KXLEG-B' },
+      { side: 'yes', text: 'Combo · Chiefs win', marketTicker: 'KXLEG-C' },
+      { side: 'yes', text: 'Combo · Both teams to score', marketTicker: 'KXLEG-D' },
     ]);
     expect(cache.store.get(comboTicker)?.comboLegs).toHaveLength(4);
   });
@@ -252,7 +252,7 @@ describe('Classifier', () => {
 
     const r = await new Classifier(client, memoryCache()).classifyMarket(comboTicker);
     expect(r.comboLegs).toEqual([
-      { side: 'yes', text: 'Alpha', marketTicker: 'KXLEG-A' },
+      { side: 'yes', text: 'Combo · Alpha', marketTicker: 'KXLEG-A' },
       { side: 'no', text: 'KXLEG-MISS', marketTicker: 'KXLEG-MISS' },
     ]);
   });
@@ -296,6 +296,7 @@ describe('Classifier', () => {
       sport: 'Other Sports',
       isSport: true,
       source: 'fallback',
+      scope: '',
       comboLegs: [
         { side: 'yes', text: 'A', marketTicker: 'KXLEG-A' },
         { side: 'no', text: 'B', marketTicker: 'KXLEG-B' },
