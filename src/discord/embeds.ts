@@ -404,16 +404,19 @@ export function userBetsEmbed(
   userName: string,
   bets: BetRow[],
   marketInfoByTicker: Map<string, MarketInfo>,
+  settledTotals?: { count: number; netMicro: number },
 ): DiscordMessage {
   const name = userName?.trim() || 'Someone';
   const active = bets.filter((b) => b.status === 'open');
   const settled = bets.filter((b) => b.status !== 'open');
 
   const stakeTotal = active.reduce((acc, b) => acc + openCostMicro(b), 0);
-  const netTotal = settled.reduce((acc, b) => acc + netPnlMicro(b), 0);
+  // The list is capped. The header uses the real settled count and net when the caller has them.
+  const settledCount = settledTotals?.count ?? settled.length;
+  const netTotal = settledTotals?.netMicro ?? settled.reduce((acc, b) => acc + netPnlMicro(b), 0);
   const totals =
     `**${active.length}** active (${formatMicroUsd(stakeTotal)} at stake) ${DOT} ` +
-    `**${settled.length}** settled (net ${signedUsd(netTotal)})`;
+    `**${settledCount}** settled (net ${signedUsd(netTotal)})`;
 
   const seq: { text: string; bet: boolean }[] = [];
   if (active.length) {

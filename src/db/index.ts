@@ -32,6 +32,8 @@ export interface BetRow {
   first_fill_ts_ms: number;
   last_fill_ts_ms: number;
   posted_at: number | null;
+  /** Set after Discord accepts the win/loss post. 0 means a post is in flight. */
+  result_posted_at: number | null;
   settled_at: number | null;
   created_at: number;
 }
@@ -233,6 +235,38 @@ export class BetTrackerDb implements MarketCache {
     this.db.prepare('UPDATE bets SET posted_at = ? WHERE order_id = ? AND posted_at IS NULL').run(Date.now(), orderId);
   }
 
+  /** Take the one in-flight slot for a win/loss post. False if another caller has it, or it already went out. */
+  claimResultPost(orderId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `UPDATE bets SET result_posted_at = 0
+           WHERE order_id = ? AND status != 'open' AND result_posted_at IS NULL`,
+        )
+        .run(orderId).changes > 0
+    );
+  }
+
+  markResultPosted(orderId: string): void {
+    this.db.prepare(`UPDATE bets SET result_posted_at = ? WHERE order_id = ? AND result_posted_at = 0`).run(Date.now(), orderId);
+  }
+
+  /** Discord rejected the post, or the process died mid-send. Null means the next boot tries again. */
+  releaseResultPost(orderId: string): void {
+    this.db.prepare(`UPDATE bets SET result_posted_at = NULL WHERE order_id = ? AND result_posted_at = 0`).run(orderId);
+  }
+
+  /** A crash leaves the in-flight marker at 0. Clear those before anyone posts. */
+  releaseResultPostClaims(): void {
+    this.db.prepare(`UPDATE bets SET result_posted_at = NULL WHERE result_posted_at = 0`).run();
+  }
+
+  getUnpostedResults(): BetRow[] {
+    return this.db
+      .prepare(`SELECT * FROM bets WHERE status != 'open' AND result_posted_at IS NULL`)
+      .all() as BetRow[];
+  }
+
   getUnpostedBetsOlderThan(ageMs: number, now: number = Date.now()): BetRow[] {
     return this.db
       .prepare(`SELECT * FROM bets WHERE posted_at IS NULL AND first_fill_ts_ms <= ? ORDER BY first_fill_ts_ms`)
@@ -260,14 +294,29 @@ export class BetTrackerDb implements MarketCache {
          ORDER BY first_fill_ts_ms DESC, order_id DESC`,
       )
       .all(userName) as BetRow[];
-    const settled = this.db
-      .prepare(
-        `SELECT * FROM bets WHERE user_name = ? AND status != 'open'
-         ORDER BY settled_at DESC, last_fill_ts_ms DESC, order_id DESC`,
-      )
-      .all(userName) as BetRow[];
     const settledSlots = Math.max(0, cap - open.length);
-    return [...open, ...settled.slice(0, settledSlots)];
+    const settled =
+      settledSlots === 0
+        ? []
+        : (this.db
+            .prepare(
+              `SELECT * FROM bets WHERE user_name = ? AND status != 'open'
+               ORDER BY settled_at DESC, last_fill_ts_ms DESC, order_id DESC
+               LIMIT ?`,
+            )
+            .all(userName, settledSlots) as BetRow[]);
+    return [...open, ...settled];
+  }
+
+  /** Settled count and net for the /bets header. The list itself is capped. */
+  getSettledTotals(userName: string): { count: number; netMicro: number } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(realized_pnl_micro - fees_micro), 0) AS net
+         FROM bets WHERE user_name = ? AND status != 'open'`,
+      )
+      .get(userName) as { count: number; net: number };
+    return { count: row.count, netMicro: row.net };
   }
 
   /** Sum of open (untraded) quantity across a user's open bets on a ticker+side. */
@@ -282,12 +331,12 @@ export class BetTrackerDb implements MarketCache {
   }
 
   /**
-   * Create a synthetic bet for a position that existed before the user was tracked.
-   * The order_id is deterministic (`import:<user>:<ticker>`) so `INSERT OR IGNORE`
-   * makes re-imports idempotent. `fees_micro` is 0 on purpose: Kalshi's lifetime
-   * fees_paid would skew grading. The bet is marked posted (announced via a summary
-   * embed, never an individual new-bet post) and flows through the normal settlement
-   * grading path afterwards. Returns whether a new row was inserted.
+   * Record `qtyCc` of a position that existed before it was tracked.
+   * Adds onto an open import for that user, ticker, and side (including a legacy
+   * id with no side). A closed import keeps its id; the new size gets the next id.
+   * `fees_micro` is 0 on purpose: Kalshi's lifetime fees would skew grading.
+   * The row is marked posted (summary embed, not a new-bet post).
+   * Returns false only when every id slot is already closed.
    */
   importPositionBet(input: {
     userName: string;
@@ -297,29 +346,103 @@ export class BetTrackerDb implements MarketCache {
     costMicro: number;
     firstFillTsMs: number;
   }): boolean {
-    const orderId = `import:${input.userName}:${input.ticker}`;
-    const now = Date.now();
+    const legacy = this.getBet(`import:${input.userName}:${input.ticker}`);
+    if (legacy && this.sameOpenImport(legacy, input)) {
+      this.addToOpenImport(legacy.order_id, input);
+      return true;
+    }
+
+    const canonical = `import:${input.userName}:${input.ticker}:${input.side}`;
+    for (let n = 0; n < 50; n++) {
+      const orderId = n === 0 ? canonical : `${canonical}:${n}`;
+      const bet = this.getBet(orderId);
+      if (!bet) {
+        this.insertImport(orderId, input);
+        return true;
+      }
+      if (this.sameOpenImport(bet, input)) {
+        this.addToOpenImport(orderId, input);
+        return true;
+      }
+    }
+    log.warn('import bet id exhausted', { user: input.userName, ticker: input.ticker, side: input.side });
+    return false;
+  }
+
+  private sameOpenImport(
+    bet: BetRow,
+    input: { userName: string; ticker: string; side: 'yes' | 'no' },
+  ): boolean {
     return (
-      this.db
-        .prepare(
-          `INSERT OR IGNORE INTO bets (order_id, user_name, market_ticker, side, qty_cc, open_qty_cc, cost_micro,
-             fees_micro, realized_pnl_micro, status, first_fill_ts_ms, last_fill_ts_ms, posted_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'open', ?, ?, ?, ?)`,
-        )
-        .run(
-          orderId,
-          input.userName,
-          input.ticker,
-          input.side,
-          input.qtyCc,
-          input.qtyCc,
-          input.costMicro,
-          input.firstFillTsMs,
-          input.firstFillTsMs,
-          now,
-          now,
-        ).changes > 0
+      bet.status === 'open' &&
+      bet.side === input.side &&
+      bet.user_name === input.userName &&
+      bet.market_ticker === input.ticker
     );
+  }
+
+  private addToOpenImport(
+    orderId: string,
+    input: { qtyCc: number; costMicro: number; firstFillTsMs: number },
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE bets SET qty_cc = qty_cc + ?, open_qty_cc = open_qty_cc + ?, cost_micro = cost_micro + ?,
+           last_fill_ts_ms = MAX(last_fill_ts_ms, ?)
+         WHERE order_id = ?`,
+      )
+      .run(input.qtyCc, input.qtyCc, input.costMicro, input.firstFillTsMs, orderId);
+  }
+
+  private insertImport(
+    orderId: string,
+    input: {
+      userName: string;
+      ticker: string;
+      side: 'yes' | 'no';
+      qtyCc: number;
+      costMicro: number;
+      firstFillTsMs: number;
+    },
+  ): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO bets (order_id, user_name, market_ticker, side, qty_cc, open_qty_cc, cost_micro,
+           fees_micro, realized_pnl_micro, status, first_fill_ts_ms, last_fill_ts_ms, posted_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'open', ?, ?, ?, ?)`,
+      )
+      .run(
+        orderId,
+        input.userName,
+        input.ticker,
+        input.side,
+        input.qtyCc,
+        input.qtyCc,
+        input.costMicro,
+        input.firstFillTsMs,
+        input.firstFillTsMs,
+        now,
+        now,
+      );
+  }
+
+  /**
+   * Kalshi reports one net side. An open import on the other side is a position
+   * whose sell we never saw. Void it so settlement does not grade that side.
+   * The exit price is unknown, so pnl stays 0 and no result post is sent.
+   */
+  voidOppositeImportBets(userName: string, ticker: string, side: 'yes' | 'no'): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE bets SET open_qty_cc = 0, status = 'voided',
+           settled_at = COALESCE(settled_at, ?),
+           result_posted_at = COALESCE(result_posted_at, ?)
+         WHERE user_name = ? AND market_ticker = ? AND side != ? AND status = 'open'
+           AND order_id LIKE 'import:%'`,
+      )
+      .run(now, now, userName, ticker, side);
   }
 
   // ---------- fill pipeline (DESIGN.md 5.1) ----------
@@ -388,11 +511,14 @@ export class BetTrackerDb implements MarketCache {
         );
       return { bet: this.getBet(fill.orderId)!, created: true };
     }
+    // A resting order can fill again after a full sell. Reopen it so the new
+    // contracts are graded. Realized pnl from the earlier close stays.
     this.db
       .prepare(
         `UPDATE bets SET qty_cc = qty_cc + ?, open_qty_cc = open_qty_cc + ?, cost_micro = cost_micro + ?,
            fees_micro = fees_micro + ?, first_fill_ts_ms = MIN(first_fill_ts_ms, ?),
-           last_fill_ts_ms = MAX(last_fill_ts_ms, ?)
+           last_fill_ts_ms = MAX(last_fill_ts_ms, ?),
+           status = 'open', settled_at = NULL, result_posted_at = NULL
          WHERE order_id = ?`,
       )
       .run(fill.countCc, fill.countCc, costMicro, fill.feeMicro, fill.tsMs, fill.tsMs, fill.orderId);

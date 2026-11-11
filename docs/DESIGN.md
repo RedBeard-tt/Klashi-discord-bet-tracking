@@ -193,6 +193,8 @@ uniformly. `voided` (pnl exactly 0) counts in neither W nor L.
    `fees_micro += fee_micro`, update `last_fill_ts_ms`.
    - Cost uses the **side price**: YES buys cost `yes_price`, NO buys cost
      `$1 − yes_price` per contract.
+   - A buy on a bet that is already terminal (the order filled again after a full
+     sell) sets status back to `open`, clears `settled_at`, and keeps realized pnl.
 4. `action = 'sell'`: match FIFO against `bets` where
    `(user_name, market_ticker, side, status='open', open_qty_cc > 0)` ordered by
    `first_fill_ts_ms` — the `user_name` filter keeps users' positions from crossing
@@ -276,6 +278,9 @@ overlap harmless. REST fill rows map to WS shape (REST returns the same core fie
 - Posting is at-least-once intent, best-effort delivery: `posted_at` is set after a
   successful Discord POST; a crash mid-post can rarely double-post (accepted for
   personal use) but never drops a bet from the DB.
+- Win/loss posts set `result_posted_at` only after Discord accepts them. Startup
+  retries terminal bets where it is still null. Rows that were already terminal
+  when the column was added are stamped, so old results are not sent again.
 
 ## 8. Grading edge cases (explicit)
 
@@ -283,6 +288,7 @@ overlap harmless. REST fill rows map to WS shape (REST returns the same core fie
 |---|---|
 | Buy, hold to settlement | §5.3 binary payout vs cost |
 | Buy, sell everything early | FIFO close → `closed_early_*` by realized pnl; ticker's later settlement finds no open qty |
+| Buy more after that order was fully sold | Reopen to `open`, keep realized pnl; later settlement grades the new contracts |
 | Partial sell, rest settles | realized pnl from close + settlement pnl on remainder; single final status by total |
 | Scalar settlement | payout from `value` cents per YES contract; NO side gets `100 − value` |
 | Holding YES and NO simultaneously | separate bets (different orders), each graded on its own side |
