@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { KeyObject } from 'node:crypto';
 import WebSocket from 'ws';
+import { isKalshiAuthFailure } from './authFailure.js';
 import { buildAuthHeaders, loadPrivateKey } from './sign.js';
 import { normalizeWsFill } from './normalize.js';
 import { log } from '../log.js';
@@ -156,9 +157,18 @@ export class FillListener extends EventEmitter {
     ws.on('pong', () => this.armSilenceTimer());
 
     ws.on('error', (err) => {
-      log.warn('ws error', { error: String(err) });
-      this.emit('error', err instanceof Error ? err : new Error(String(err)));
-      // 'close' follows; reconnect handled there
+      const error = err instanceof Error ? err : new Error(String(err));
+      log.warn('ws error', { error: error.message });
+      // A 401 is the key, not a dropped socket. Stop before 'close' schedules another try.
+      if (isKalshiAuthFailure(error)) {
+        this.stopped = true;
+        try {
+          ws.terminate();
+        } catch {
+          /* already closed */
+        }
+      }
+      this.emit('error', error);
     });
 
     ws.on('close', (code, reasonBuf) => {

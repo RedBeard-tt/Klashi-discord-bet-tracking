@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BetTrackerDb } from '../src/db/index.js';
-import { clearRejectedKey, partitionRejectedTargets, retireRejectedKey } from '../src/rejectedKeys.js';
+import { clearRejectedKey, noteRuntimeRejection, partitionRejectedTargets, retireRejectedKey } from '../src/rejectedKeys.js';
 import type { UserStartFailure, UserStartTarget } from '../src/startUsers.js';
 
 function target(name: string, source: UserStartTarget['source'], apiKeyId: string): UserStartTarget {
@@ -52,6 +52,21 @@ describe('rejected keys', () => {
     retireRejectedKey(failure('Alice', 'env', 'key-a'), db);
     clearRejectedKey('Alice', db);
     expect(partitionRejectedTargets([target('Alice', 'env', 'key-a')], db).start).toHaveLength(1);
+  });
+
+  it('pauses a live account once when the key is rejected after startup', () => {
+    db.upsertRegisteredUser({
+      discord_user_id: '111',
+      name: 'Bob',
+      api_key_id: 'key-b',
+      private_key_pem: '-----BEGIN PRIVATE KEY-----\nbbb\n-----END PRIVATE KEY-----',
+      registered_at: 1,
+    });
+    const paused = new Map<string, 'env' | 'registered'>();
+    expect(noteRuntimeRejection('Bob', 'registered', 'key-b', paused, db)).toBe(true);
+    expect(noteRuntimeRejection('Bob', 'registered', 'key-b', paused, db)).toBe(false);
+    expect(db.getRegisteredUsers()).toEqual([]);
+    expect(paused.get('Bob')).toBe('registered');
   });
 
   it('is a no-op the second time an account is retired', () => {

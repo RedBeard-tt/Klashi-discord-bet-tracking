@@ -50,3 +50,20 @@ export function retireRejectedKey(failure: UserStartFailure, store: RejectedKeyS
 export function clearRejectedKey(userName: string, store: RejectedKeyStore): void {
   store.deleteMeta(metaKey(userName));
 }
+
+/**
+ * A key that dies after startup. Returns false when this name was already paused,
+ * so the channel notice goes out once.
+ */
+export function noteRuntimeRejection(
+  name: string,
+  source: UserStartFailure['source'],
+  apiKeyId: string,
+  paused: Map<string, UserStartFailure['source']>,
+  store: RejectedKeyStore,
+): boolean {
+  if (paused.has(name)) return false;
+  paused.set(name, source);
+  retireRejectedKey({ name, source, apiKeyId, message: '', credential: true }, store);
+  return true;
+}

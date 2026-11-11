@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import WebSocket from 'ws';
 import { WebSocketServer, type WebSocket as ServerSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FillListener } from '../src/kalshi/fillListener.js';
@@ -163,5 +164,39 @@ describe('FillListener', () => {
     await disconnected;
     await connected2;
     expect(sockets.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('does not reconnect after Kalshi rejects the key', async () => {
+    class FakeSocket extends EventEmitter {
+      readyState = WebSocket.OPEN;
+      close() {}
+      terminate() {
+        this.emit('close', 1006, Buffer.from(''));
+      }
+      ping() {}
+      send() {}
+    }
+
+    let built = 0;
+    const sockets: FakeSocket[] = [];
+    listener = new FillListener({
+      wsUrl: 'ws://127.0.0.1:9/trade-api/ws/v2',
+      apiKeyId: 'key-id',
+      privateKeyPem: pem,
+      maxBackoffMs: 20,
+      silenceTimeoutMs: 60_000,
+      pingIntervalMs: 60_000,
+      wsFactory: () => {
+        built++;
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+    });
+    listener.on('error', () => undefined);
+    listener.start();
+    sockets[0]!.emit('error', new Error('Unexpected server response: 401'));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(built).toBe(1);
   });
 });

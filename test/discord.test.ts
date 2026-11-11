@@ -20,6 +20,7 @@ function bet(overrides: Partial<BetRow> = {}): BetRow {
     first_fill_ts_ms: 1_700_000_000_000,
     last_fill_ts_ms: 1_700_000_000_000,
     posted_at: null,
+    result_posted_at: null,
     settled_at: null,
     created_at: 1_700_000_000_000,
     ...overrides,
@@ -372,6 +373,15 @@ describe('userBetsEmbed', () => {
     expect(e.description).toContain('+$2.43');
     expect(e.description).toContain('-$1.00');
     expect(embedSize(e)).toBeLessThanOrEqual(6000);
+  });
+
+  it('uses the real settled count and net when the list is capped', () => {
+    const bets: BetRow[] = [
+      bet({ order_id: 'won-1', status: 'settled_win', open_qty_cc: 0, realized_pnl_micro: 1_000_000, fees_micro: 0 }),
+    ];
+    const e = userBetsEmbed('TJ', bets, new Map(), { count: 40, netMicro: 12_500_000 }).embeds![0]!;
+    expect(e.description).toContain('**40** settled');
+    expect(e.description).toContain('net +$12.50');
   });
 
   it('clips a huge bet list to the 4096-char limit and notes the remainder', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KalshiApiError } from '../src/kalshi/client.js';
-import { skippedUsersAlert, startAllUsers, type UserStartTarget } from '../src/startUsers.js';
+import { skippedUsersAlert, startAllUsers, withoutRegisteredNameClashes, type UserStartTarget } from '../src/startUsers.js';
 
 function user(name: string, source: UserStartTarget['source'], apiKeyId: string): UserStartTarget {
   return { name, source, apiKeyId, privateKeyPem: 'pem' };
@@ -63,6 +63,17 @@ describe('startAllUsers', () => {
     expect(skippedUsersAlert(alice)).toContain('Alice');
     expect(skippedUsersAlert(alice)).toContain('that account is paused');
     expect(skippedUsersAlert([...alice, { name: 'Bob', source: 'env' }])).toContain('those accounts are paused');
+  });
+
+  it('does not start a Discord registration that reuses an env account name', () => {
+    const targets = [
+      user('Alice', 'env', 'key-a'),
+      user('Alice', 'registered', 'key-b'),
+      user('Bob', 'registered', 'key-c'),
+    ];
+    const { start, clashes } = withoutRegisteredNameClashes(targets);
+    expect(start.map((t) => `${t.name}:${t.source}`)).toEqual(['Alice:env', 'Bob:registered']);
+    expect(clashes.map((t) => t.apiKeyId)).toEqual(['key-b']);
   });
 
   it('tells each kind of account how to come back', () => {
