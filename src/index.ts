@@ -13,8 +13,9 @@ import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
 import { LeaderboardService } from './leaderboard.js';
 import { UserManager, type ManagedPipeline } from './userManager.js';
-import { skippedUsersAlert, startAllUsers, type UserStartTarget } from './startUsers.js';
-import { clearRejectedKey, partitionRejectedTargets, retireRejectedKey } from './rejectedKeys.js';
+import { skippedUsersAlert, startAllUsers, withoutRegisteredNameClashes, type UserStartTarget } from './startUsers.js';
+import { clearRejectedKey, noteRuntimeRejection, partitionRejectedTargets, retireRejectedKey } from './rejectedKeys.js';
+import { isKalshiAuthFailure } from './kalshi/authFailure.js';
 import { TrackerBot, disambiguateName, type ListBetsInput, type ListBetsResult, type TrackerController } from './discord/bot.js';
 
 const BACKFILL_OVERLAP_SEC = 300; // re-request 5 min of history; trade_id PK dedupes
@@ -50,6 +51,8 @@ interface PipelineDeps {
   onPassComplete(settledCount: number): void;
   onConnected(name: string, wasDownMs: number): void;
   onDisconnected(name: string, info: { code?: number; reason?: string }): void;
+  /** Kalshi rejected this key after the pipeline was already running. */
+  onAuthFailed(user: UserConfig): void;
 }
 
 /**
@@ -117,9 +120,16 @@ class UserPipeline implements ManagedPipeline {
     this.listener.on('fill', (fill: NormalizedFill) => this.deps.handleFill(fill));
     this.listener.on('connected', (info: { wasDownMs: number }) => {
       this.deps.onConnected(this.name, info.wasDownMs);
-      void this.backfill().catch((err) =>
-        log.error('backfill after reconnect failed', { user: this.name, error: String(err) }),
-      );
+      void this.backfill().catch((err) => {
+        if (isKalshiAuthFailure(err)) {
+          this.deps.onAuthFailed(this.user);
+          return;
+        }
+        log.error('backfill after reconnect failed', { user: this.name, error: String(err) });
+      });
+    });
+    this.listener.on('error', (err: Error) => {
+      if (isKalshiAuthFailure(err)) this.deps.onAuthFailed(this.user);
     });
     this.listener.on('disconnected', (info: { code?: number; reason?: string }) =>
       this.deps.onDisconnected(this.name, info),
@@ -200,6 +210,7 @@ class App implements TrackerController {
           onConnected: (name, wasDownMs) => this.onUserConnected(name, wasDownMs),
           onDisconnected: (name, info) =>
             log.warn('listener disconnected', { user: name, code: info.code, reason: info.reason }),
+          onAuthFailed: (user) => this.onUserAuthFailed(user),
         }),
     );
 
@@ -229,6 +240,8 @@ class App implements TrackerController {
   }
 
   async start(): Promise<void> {
+    // A crash mid-post leaves result_posted_at = 0. Clear it before any reconciler runs.
+    this.db.releaseResultPostClaims();
     log.info('bet tracker starting', {
       env: this.cfg.kalshiEnv,
       db: this.cfg.dbPath,
@@ -259,9 +272,16 @@ class App implements TrackerController {
         privateKeyPem: r.private_key_pem,
       })),
     ];
+    const { start: named, clashes } = withoutRegisteredNameClashes(targets);
+    for (const clash of clashes) {
+      log.error(
+        `${clash.name}: a Discord registration uses the same name as a USER_<n> account, so the Discord key is not started`,
+        { user: clash.name },
+      );
+    }
     // An account whose key was already announced as dead is not tried again; retrying it
     // every restart is what used to repost the notice.
-    const { start, skipped: alreadyRejected } = partitionRejectedTargets(targets, this.db);
+    const { start, skipped: alreadyRejected } = partitionRejectedTargets(named, this.db);
     for (const target of alreadyRejected) {
       this.rejectedUsers.set(target.name, target.source);
       log.warn(`${target.name}: Kalshi key was rejected earlier and has not been replaced; account stays paused`, {
@@ -294,6 +314,7 @@ class App implements TrackerController {
     }
 
     this.sweepUnpostedBets(); // recover posts lost to a crash between insert and post
+    this.sweepUnpostedResults();
     log.info('startup complete', {
       users: this.manager.names(),
       skipped: [...this.rejectedUsers.keys()],
@@ -324,6 +345,29 @@ class App implements TrackerController {
       this.backfilledOrders.add(bet.order_id);
       this.schedulePost(bet.order_id);
     }
+  }
+
+  /** Terminal bets whose win/loss message never landed. History was stamped at migration. */
+  private sweepUnpostedResults(): void {
+    for (const bet of this.db.getUnpostedResults()) {
+      void this.postSettlement(bet).catch(failedSettlementPost(bet));
+    }
+  }
+
+  private onUserAuthFailed(user: UserConfig): void {
+    const source = this.envUserNames.has(user.name) ? 'env' : 'registered';
+    const fresh = noteRuntimeRejection(user.name, source, user.apiKeyId, this.rejectedUsers, this.db);
+    void this.manager.stop(user.name).catch((err) =>
+      log.error('stop after rejected key failed', { user: user.name, error: String(err) }),
+    );
+    if (!fresh) return;
+    log.error(`${user.name}: Kalshi rejected the API key while the tracker was running; account is paused`, {
+      user: user.name,
+      source,
+    });
+    void this.poster.post(opsAlertEmbed(skippedUsersAlert([{ name: user.name, source }]))).catch((err) =>
+      log.error('rejected-key alert failed', { user: user.name, error: String(err) }),
+    );
   }
 
   /** Full fill pipeline: persist -> aggregate bet -> schedule Discord post. */
@@ -383,8 +427,20 @@ class App implements TrackerController {
   }
 
   private async postSettlement(bet: BetRow): Promise<void> {
-    const market = await this.classifier.classifyMarket(bet.market_ticker);
-    await this.poster.post(settlementEmbed(bet, market));
+    if (!this.db.claimResultPost(bet.order_id)) return;
+    try {
+      const market = await this.classifier.classifyMarket(bet.market_ticker);
+      const id = await this.poster.post(settlementEmbed(bet, market));
+      if (id === null) {
+        this.db.releaseResultPost(bet.order_id);
+        log.error('settlement post was not accepted', { user: bet.user_name, orderId: bet.order_id });
+        return;
+      }
+      this.db.markResultPosted(bet.order_id);
+    } catch (err) {
+      this.db.releaseResultPost(bet.order_id);
+      throw err;
+    }
   }
 
   /**
@@ -526,7 +582,7 @@ class App implements TrackerController {
         marketInfoByTicker.set(b.market_ticker, await this.classifier.classifyMarket(b.market_ticker));
       }
     }
-    return { name, embed: userBetsEmbed(name, bets, marketInfoByTicker) };
+    return { name, embed: userBetsEmbed(name, bets, marketInfoByTicker, this.db.getSettledTotals(name)) };
   }
 
   async postLeaderboardNow(): Promise<void> {

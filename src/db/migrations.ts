@@ -147,6 +147,15 @@ DELETE FROM markets;
 ALTER TABLE markets ADD COLUMN combo_legs_json TEXT;
 `,
   },
+  {
+    name: '006_result_posted',
+    // Win/loss posts had no retry. Stamp rows that are already terminal so the
+    // first boot does not repost history. New closes leave this null until Discord accepts.
+    sql: `
+ALTER TABLE bets ADD COLUMN result_posted_at INTEGER;
+UPDATE bets SET result_posted_at = COALESCE(settled_at, created_at) WHERE status != 'open';
+`,
+  },
 ];
 
 export function migrate(db: Database): void {

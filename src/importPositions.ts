@@ -39,21 +39,23 @@ export async function importOpenPositions(
     const absCc = Math.abs(positionCc);
     const trackedOpen = db.getOpenQtyCc(userName, pos.ticker, side);
     const remainderCc = absCc - trackedOpen;
-    if (remainderCc <= 0) continue; // already fully tracked
-
     const exposureMicro = parseDollarsToMicro(pos.market_exposure_dollars);
     const costMicro = proportionalShare(exposureMicro, remainderCc, absCc);
     const firstFillTsMs = positionTsMs(pos.last_updated_ts);
 
-    const inserted = db.importPositionBet({
-      userName,
-      ticker: pos.ticker,
-      side,
-      qtyCc: remainderCc,
-      costMicro,
-      firstFillTsMs,
-    });
-    if (inserted) imported.push({ ticker: pos.ticker, side, qtyCc: remainderCc, costMicro });
+    if (remainderCc > 0) {
+      const inserted = db.importPositionBet({
+        userName,
+        ticker: pos.ticker,
+        side,
+        qtyCc: remainderCc,
+        costMicro,
+        firstFillTsMs,
+      });
+      if (inserted) imported.push({ ticker: pos.ticker, side, qtyCc: remainderCc, costMicro });
+    }
+    // The exchange is net one side. Drop a stale import on the other side.
+    db.voidOppositeImportBets(userName, pos.ticker, side);
   }
 
   if (imported.length > 0) {

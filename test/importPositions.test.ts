@@ -70,7 +70,7 @@ describe('importOpenPositions', () => {
       'Player 1',
     );
     expect(imported).toEqual([{ ticker: 'MKT-A', side: 'yes', qtyCc: 1_000, costMicro: 4_000_000 }]);
-    const bet = db.getBet('import:Player 1:MKT-A')!;
+    const bet = db.getBet('import:Player 1:MKT-A:yes')!;
     expect(bet.side).toBe('yes');
     expect(bet.open_qty_cc).toBe(1_000);
     expect(bet.cost_micro).toBe(4_000_000);
@@ -86,7 +86,7 @@ describe('importOpenPositions', () => {
       'Player 1',
     );
     expect(imported[0]).toEqual({ ticker: 'MKT-N', side: 'no', qtyCc: 500, costMicro: 3_000_000 });
-    expect(db.getBet('import:Player 1:MKT-N')!.side).toBe('no');
+    expect(db.getBet('import:Player 1:MKT-N:no')!.side).toBe('no');
   });
 
   it('skips zero positions', async () => {
@@ -112,7 +112,7 @@ describe('importOpenPositions', () => {
     );
     // remainder = 10 - 3 = 7 contracts; cost = share of $4.00 for 700/1000 = $2.80
     expect(imported).toEqual([{ ticker: 'MKT-A', side: 'yes', qtyCc: 700, costMicro: 2_800_000 }]);
-    const bet = db.getBet('import:Player 1:MKT-A')!;
+    const bet = db.getBet('import:Player 1:MKT-A:yes')!;
     expect(bet.open_qty_cc).toBe(700);
     expect(bet.cost_micro).toBe(2_800_000);
   });
@@ -125,7 +125,7 @@ describe('importOpenPositions', () => {
       'Player 1',
     );
     expect(imported).toEqual([]);
-    expect(db.getBet('import:Player 1:MKT-A')).toBeUndefined();
+    expect(db.getBet('import:Player 1:MKT-A:yes')).toBeUndefined();
   });
 
   it('grades an imported bet at settlement like any other bet (win)', async () => {
@@ -167,8 +167,45 @@ describe('importOpenPositions', () => {
     const r = db.processFill(
       buy({ orderId: 'real-2', action: 'sell', countCc: 600, side: 'yes', yesPriceMicro: 900_000, tsMs: 1_900_000_000_000 }),
     );
-    expect(r.closedBets.map((b) => b.order_id)).toEqual(['import:Player 1:MKT-A']);
-    expect(db.getBet('import:Player 1:MKT-A')!.open_qty_cc).toBe(0);
+    expect(r.closedBets.map((b) => b.order_id)).toEqual(['import:Player 1:MKT-A:yes']);
+    expect(db.getBet('import:Player 1:MKT-A:yes')!.open_qty_cc).toBe(0);
     expect(db.getBet('real-2')!.open_qty_cc).toBe(400);
+  });
+
+  it('adds a later remainder onto the open import instead of dropping it', async () => {
+    await importOpenPositions(
+      stubClient([position({ position_fp: '10.00', market_exposure_dollars: '4.00' })]),
+      db,
+      'Player 1',
+    );
+    const imported = await importOpenPositions(
+      stubClient([position({ position_fp: '15.00', market_exposure_dollars: '6.00' })]),
+      db,
+      'Player 1',
+    );
+    expect(imported).toEqual([{ ticker: 'MKT-A', side: 'yes', qtyCc: 500, costMicro: 2_000_000 }]);
+    const bet = db.getBet('import:Player 1:MKT-A:yes')!;
+    expect(bet.qty_cc).toBe(1_500);
+    expect(bet.cost_micro).toBe(6_000_000);
+    const count = db.db.prepare("SELECT COUNT(*) c FROM bets WHERE order_id LIKE 'import:%'").get() as { c: number };
+    expect(count.c).toBe(1);
+  });
+
+  it('imports the new side after a flip and voids the stale import', async () => {
+    await importOpenPositions(
+      stubClient([position({ position_fp: '10.00', market_exposure_dollars: '4.00' })]),
+      db,
+      'Player 1',
+    );
+    const imported = await importOpenPositions(
+      stubClient([position({ position_fp: '-5.00', market_exposure_dollars: '3.00' })]),
+      db,
+      'Player 1',
+    );
+    expect(imported).toEqual([{ ticker: 'MKT-A', side: 'no', qtyCc: 500, costMicro: 3_000_000 }]);
+    expect(db.getBet('import:Player 1:MKT-A:yes')!.status).toBe('voided');
+    expect(db.getBet('import:Player 1:MKT-A:yes')!.open_qty_cc).toBe(0);
+    expect(db.getBet('import:Player 1:MKT-A:no')!.status).toBe('open');
+    expect(db.getBet('import:Player 1:MKT-A:no')!.open_qty_cc).toBe(500);
   });
 });

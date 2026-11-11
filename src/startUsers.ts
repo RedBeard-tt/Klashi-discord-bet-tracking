@@ -53,6 +53,24 @@ export function formatUserRejection(user: Pick<UserStartTarget, 'name' | 'source
   return `kalshi rejected ${user.name} (${user.source}, key id starts with ${keyPrefix}): ${detail}`;
 }
 
+/**
+ * A Discord registration must not take the name of an env account. Starting the
+ * same name stops the pipeline that is already running, which would be the env key.
+ */
+export function withoutRegisteredNameClashes(targets: UserStartTarget[]): {
+  start: UserStartTarget[];
+  clashes: UserStartTarget[];
+} {
+  const envNames = new Set(targets.filter((t) => t.source === 'env').map((t) => t.name));
+  const start: UserStartTarget[] = [];
+  const clashes: UserStartTarget[] = [];
+  for (const target of targets) {
+    if (target.source === 'registered' && envNames.has(target.name)) clashes.push(target);
+    else start.push(target);
+  }
+  return { start, clashes };
+}
+
 /** Start every user. The first rejection must not hide a later one. */
 export async function startAllUsers(
   users: UserStartTarget[],
