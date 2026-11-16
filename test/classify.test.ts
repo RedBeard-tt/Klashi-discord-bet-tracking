@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { Classifier, type MarketCache, type MarketInfo } from '../src/classify/index.js';
+import { Classifier, parlayRetryDelayMs, type MarketCache, type MarketInfo } from '../src/classify/index.js';
 import { sportFromTags, sportFromTickerPrefix } from '../src/classify/sportMap.js';
 import type { KalshiClient } from '../src/kalshi/client.js';
 
@@ -351,5 +351,130 @@ describe('Classifier', () => {
     expect(r.scope).toBe('');
     await clf.classifyMarket(ticker);
     expect(eventCalls).toBe(1);
+  });
+
+  it('leaves a saved parlay alone once its legs are market ids', async () => {
+    const cache = memoryCache();
+    const ticker = 'KXMVECROSSCATEGORY-S2026AAA-BBB';
+    cache.saveMarketInfo({
+      marketTicker: ticker,
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      scope: '',
+      comboLegs: [
+        { side: 'yes', text: 'KXLEG-A', marketTicker: 'KXLEG-A' },
+        { side: 'no', text: 'KXLEG-B', marketTicker: 'KXLEG-B' },
+      ],
+    });
+    let comboCalls = 0;
+    const client = {
+      getMarket: async (t: string) => {
+        if (t === ticker) {
+          comboCalls++;
+          return {
+            market: {
+              ticker: t,
+              event_ticker: 'EVT-MVE',
+              title: 'yes Alpha,no Beta',
+              mve_selected_legs: [
+                { market_ticker: 'KXLEG-A', side: 'yes' },
+                { market_ticker: 'KXLEG-B', side: 'no' },
+              ],
+            },
+          };
+        }
+        return { market: { ticker: t, event_ticker: 'LEG-EVT', yes_sub_title: t === 'KXLEG-A' ? 'Alpha' : 'Beta' } };
+      },
+      getEvent: async () => ({ event: { event_ticker: 'EVT-MVE', series_ticker: 'KXMVECROSSCATEGORY', title: 'Combo' } }),
+      getSeries: async () => ({ series: { ticker: 'KXMVECROSSCATEGORY', title: 'x', category: 'Sports', tags: null } }),
+    } as unknown as KalshiClient;
+
+    const r = await new Classifier(client, cache).classifyMarket(ticker);
+    expect(comboCalls).toBe(0);
+    expect(r.comboLegs).toEqual([
+      { side: 'yes', text: 'KXLEG-A', marketTicker: 'KXLEG-A' },
+      { side: 'no', text: 'KXLEG-B', marketTicker: 'KXLEG-B' },
+    ]);
+  });
+
+  it('looks a legless parlay up again on the next call and does not cache the miss', async () => {
+    const ticker = 'KXMVECROSSCATEGORY-S2026CCC-DDD';
+    let comboCalls = 0;
+    const client = {
+      getMarket: async (t: string) => {
+        if (t === ticker) {
+          comboCalls++;
+          if (comboCalls === 1) return { market: { ticker: t, event_ticker: 'EVT-MVE' } };
+          return {
+            market: {
+              ticker: t,
+              event_ticker: 'EVT-MVE',
+              title: 'yes Alpha,no Beta',
+              mve_selected_legs: [
+                { market_ticker: 'KXLEG-A', side: 'yes' },
+                { market_ticker: 'KXLEG-B', side: 'no' },
+              ],
+            },
+          };
+        }
+        return { market: { ticker: t, event_ticker: 'LEG-EVT', yes_sub_title: t === 'KXLEG-A' ? 'Alpha' : 'Beta' } };
+      },
+      getEvent: async () => ({ event: { event_ticker: 'EVT-MVE', series_ticker: 'KXMVECROSSCATEGORY', title: 'Combo' } }),
+      getSeries: async () => ({ series: { ticker: 'KXMVECROSSCATEGORY', title: 'x', category: 'Sports', tags: null } }),
+    } as unknown as KalshiClient;
+
+    const cache = memoryCache();
+    const clf = new Classifier(client, cache);
+    const first = await clf.classifyMarket(ticker);
+    expect(comboCalls).toBe(1);
+    expect(first.comboLegs).toBeUndefined();
+    expect(cache.store.size).toBe(0);
+
+    const second = await clf.classifyMarket(ticker);
+    expect(comboCalls).toBe(2);
+    expect(second.comboLegs?.map((leg) => leg.text)).toEqual(['Combo · Alpha', 'Combo · Beta']);
+    expect(cache.store.size).toBe(1);
+  });
+
+  it('stores a parlay it gave up on so the next read does not fetch', async () => {
+    const ticker = 'KXMVECROSSCATEGORY-S2026EEE-FFF';
+    let calls = 0;
+    const client = {
+      getMarket: async () => {
+        calls++;
+        throw new Error('404');
+      },
+      getEvent: async () => {
+        throw new Error('should not be called');
+      },
+      getSeries: async () => {
+        throw new Error('should not be called');
+      },
+    } as unknown as KalshiClient;
+    const cache = memoryCache();
+    const clf = new Classifier(client, cache);
+    const missed = await clf.classifyMarket(ticker);
+    expect(cache.store.size).toBe(0);
+    clf.settle(missed);
+    const again = await clf.classifyMarket(ticker);
+    expect(calls).toBe(1);
+    expect(again.comboLegs).toEqual([]);
+  });
+});
+
+describe('parlayRetryDelayMs', () => {
+  const fill = 1_000_000;
+
+  it('waits 2s, then 10s, then 30s, inside 45s of the fill', () => {
+    expect(parlayRetryDelayMs(0, fill, fill + 750)).toBe(2_000);
+    expect(parlayRetryDelayMs(1, fill, fill + 2_750)).toBe(10_000);
+    expect(parlayRetryDelayMs(2, fill, fill + 12_750)).toBe(30_000);
+    expect(parlayRetryDelayMs(3, fill, fill + 42_750)).toBeNull();
+  });
+
+  it('posts as-is once the next wait would pass 45s', () => {
+    expect(parlayRetryDelayMs(0, fill, fill + 44_000)).toBeNull();
+    expect(parlayRetryDelayMs(2, fill, fill + 20_000)).toBeNull();
   });
 });

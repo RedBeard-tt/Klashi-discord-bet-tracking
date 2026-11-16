@@ -2,9 +2,9 @@
 
 ## Landing changes
 
-Push finished work straight to `main`. Do not open a pull request, and do not leave the change on a side branch for review. If the work is already on another branch, merge that branch into `main` and push `main`.
+Open a pull request for finished work. `main` is the branch Railway deploys, and it updates when that pull request merges.
 
-`main` is the branch Railway deploys. A commit subject that starts with `feat:` posts one announcement embed on the first boot of that deploy. Use `feat:` only when the change should be announced. Any other subject restarts the service and posts nothing.
+A commit subject that starts with `feat:` posts one announcement embed on the first boot of that deploy. Use `feat:` only when the change should be announced. Any other subject restarts the service and posts nothing.
 
 Every commit should read as if Travis wrote it. Author and committer are `Travis Tannery <100550145+RedBeard-tt@users.noreply.github.com>`, the identity already on this repo. Do not co-sign. No `Co-authored-by` trailer, no `Cursor Agent` author, and no agent SSH signature. The environment will add the trailer and sign as the agent unless you override both for that commit. Do not rewrite old commits to strip trailers already on `main`.
 

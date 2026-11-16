@@ -1,6 +1,6 @@
 import type { KalshiClient } from '../kalshi/client.js';
 import type { MveSelectedLeg, RestEvent, RestMarket, RestSeries } from '../kalshi/types.js';
-import { describeMarket, lineNoteFromRules } from '../marketLine.js';
+import { describeMarket, lineNoteFromRules, looksLikeTicker } from '../marketLine.js';
 import { log } from '../log.js';
 import {
   FALLBACK_SPORT,
@@ -72,6 +72,39 @@ export function isMveTicker(ticker: string): boolean {
   return ticker.toUpperCase().startsWith('KXMVE');
 }
 
+/**
+ * A parlay row is written within about 1.1s of `created_time` (200 open MVE
+ * markets on 2026-11-16: p50 0.65s, max 1.09s). Kalshi documents a 404 on
+ * GET /markets/{ticker} immediately after `created` and says to retry with
+ * backoff, with no duration. 2s covers that write. 10s and 30s cover a lookup
+ * that still fails after the row exists. The wait stops 45s after the first fill.
+ */
+export const PARLAY_RETRY_DELAYS_MS = [2_000, 10_000, 30_000] as const;
+export const PARLAY_POST_BUDGET_MS = 45_000;
+
+/** Two or more legs, and none of them still the raw market id. */
+function parlayReady(info: MarketInfo): boolean {
+  const legs = info.comboLegs;
+  if (!legs || legs.length < 2) return false;
+  return legs.every((leg) => !looksLikeTicker(leg.text));
+}
+
+/** Singles are always ready. A parlay is ready once its legs are readable. */
+export function parlayReadyToPost(info: MarketInfo): boolean {
+  return !isMveTicker(info.marketTicker) || parlayReady(info);
+}
+
+/**
+ * How long to wait before looking a parlay up again. Null means the budget
+ * from the first fill is spent and the bet should post as-is.
+ */
+export function parlayRetryDelayMs(attempt: number, firstFillTs: number, now: number): number | null {
+  const delay = PARLAY_RETRY_DELAYS_MS[attempt];
+  if (delay == null) return null;
+  if (now + delay > firstFillTs + PARLAY_POST_BUDGET_MS) return null;
+  return delay;
+}
+
 function asSide(value: unknown): 'yes' | 'no' | null {
   const s = String(value ?? '').toLowerCase();
   return s === 'yes' || s === 'no' ? s : null;
@@ -118,7 +151,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: nu
  * Resolves market_ticker -> event -> series and derives the sport.
  * Chain and precedence are grounded in docs/sport-mapping-evidence.json:
  * tags (94% coverage) > series ticker prefix > category gate > "Other Sports".
- * Results are cached in SQLite; each ticker hits the REST API once, ever.
+ * Results are cached in SQLite. A parlay with no readable legs is not cached, so the post can look again.
  *
  * Multivariate combo markets keep the GET /markets payload even when event/series
  * lookup fails, and expand `mve_selected_legs` into readable per-leg titles.
@@ -133,14 +166,11 @@ export class Classifier {
     const cached = this.cache.getMarketInfo(marketTicker);
     if (cached && !this.needsResolve(cached)) return cached;
 
-    let info: MarketInfo;
-    try {
-      info = await this.resolve(marketTicker);
-    } catch (err) {
-      // Do NOT cache failures - retry on the next fill. Treat as sports so the
-      // bet still posts (never drop a bet because metadata was unavailable).
-      log.warn('classification failed, using uncached fallback', { marketTicker, error: String(err) });
-      return { marketTicker, sport: FALLBACK_SPORT, isSport: true, source: 'fallback' };
+    const info = await this.resolveOrFallback(marketTicker);
+    // A thrown lookup, or a parlay whose legs are not readable yet, stays
+    // uncached so the post can look again. settle() stores the give-up.
+    if ((info.source === 'fallback' && info.scope === undefined) || (isMveTicker(marketTicker) && !parlayReady(info))) {
+      return info;
     }
     // A failed event lookup must not wipe a matchup already stored. The new row
     // still has a scope, so an event that always 404s is not fetched again.
@@ -152,11 +182,26 @@ export class Classifier {
     return info;
   }
 
+  private async resolveOrFallback(marketTicker: string): Promise<MarketInfo> {
+    try {
+      return await this.resolve(marketTicker);
+    } catch (err) {
+      log.warn('classification failed, using uncached fallback', { marketTicker, error: String(err) });
+      return { marketTicker, sport: FALLBACK_SPORT, isSport: true, source: 'fallback' };
+    }
+  }
+
+  /** Store a parlay the poster gave up on, so later reads do not look it up again. */
+  settle(info: MarketInfo): void {
+    if (info.scope === undefined) info.scope = '';
+    if (info.comboLegs === undefined) info.comboLegs = [];
+    this.cache.saveMarketInfo(info);
+  }
+
   /**
-   * Rows cached before line fields existed have a null scope. MVE rows from before
-   * combo legs were stored have no comboLegs array. After a successful resolve both
-   * are set, so this does not loop.
-   * shortcut: a leg whose market 404s stays a ticker after that one refetch, upgrade if open parlays start losing leg markets.
+   * Rows cached before line fields existed have a null scope. An MVE row saved
+   * before legs were stored has no comboLegs array. A give-up stores an empty
+   * array, which is finished.
    */
   private needsResolve(cached: MarketInfo): boolean {
     if (cached.scope === undefined) return true;
@@ -209,7 +254,10 @@ export class Classifier {
     }
 
     const rawLegs = Array.isArray(market.mve_selected_legs) ? market.mve_selected_legs : [];
-    const comboLegs = rawLegs.length >= 2 ? await this.resolveComboLegs(rawLegs, events) : [];
+    // Leave comboLegs unset when an MVE payload has no legs yet. An empty array
+    // would look finished and the post would keep showing the market id.
+    const comboLegs =
+      rawLegs.length >= 2 ? await this.resolveComboLegs(rawLegs, events) : isMveTicker(marketTicker) ? undefined : [];
 
     return {
       marketTicker,

@@ -213,7 +213,9 @@ uniformly. `voided` (pnl exactly 0) counts in neither W nor L.
 
 Post one Discord message per bet (order). To capture multi-fill orders that execute in
 a burst, posting is debounced ~0.75 s after the latest fill of an unposted bet (keeps
-fill-to-post latency under the 2 s target), then `posted_at` is set. Later fills for an already-posted order update the DB silently.
+fill-to-post latency under the 2 s target), then `posted_at` is set. A parlay whose
+legs are not readable yet stays unposted and is looked up again at 2s, 10s, and 30s,
+and posts as-is 45s after the first fill. Later fills for an already-posted order update the DB silently.
 Every new bet posts (there is no sport gate). Backfilled bets post with a
 "(backfilled)" marker.
 
