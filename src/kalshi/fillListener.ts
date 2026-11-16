@@ -130,8 +130,8 @@ export class FillListener extends EventEmitter {
           }
           this.seenTradeIds.add(msg.trade_id);
           if (this.seenTradeIds.size > 10_000) {
-            // bound memory; DB PK is the authoritative dedupe
-            this.seenTradeIds.clear();
+            // bound memory; evict one entry so the window stays intact
+            this.seenTradeIds.delete(this.seenTradeIds.values().next().value!);
           }
           let fill: NormalizedFill;
           try {
