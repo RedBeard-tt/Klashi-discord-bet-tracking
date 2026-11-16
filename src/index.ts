@@ -5,7 +5,7 @@ import { KalshiClient } from './kalshi/client.js';
 import { FillListener } from './kalshi/fillListener.js';
 import { normalizeRestFill } from './kalshi/normalize.js';
 import type { NormalizedFill } from './kalshi/types.js';
-import { Classifier, type ClassifierClient, type MarketInfo } from './classify/index.js';
+import { Classifier, parlayReadyToPost, parlayRetryDelayMs, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
 import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
 import { announceFeatureDeploy } from './releaseNote.js';
@@ -175,6 +175,8 @@ class App implements TrackerController {
   private readonly bot: TrackerBot | null;
   private readonly envUserNames: Set<string>;
   private readonly postTimers = new Map<string, NodeJS.Timeout>();
+  /** How many times a parlay post has already waited for legs. */
+  private readonly parlayAttempts = new Map<string, number>();
   private readonly backfilledOrders = new Set<string>();
   /** Accounts whose Kalshi key was rejected. They are not started, so one bad key cannot take the process down. */
   private readonly rejectedUsers = new Map<string, 'env' | 'registered'>();
@@ -391,7 +393,9 @@ class App implements TrackerController {
 
     if (result.bet) {
       if (fill.source === 'backfill') this.backfilledOrders.add(result.bet.order_id);
-      this.schedulePost(result.bet.order_id);
+      // A parlay already waiting on legs keeps that timer. Pulling it forward
+      // would burn the retry budget on a burst of fills.
+      if (!this.parlayAttempts.has(result.bet.order_id)) this.schedulePost(result.bet.order_id);
     }
     // Bets fully closed by an early sell get their result posted right away
     for (const closed of result.closedBets) void this.postSettlement(closed).catch(failedSettlementPost(closed));
@@ -400,7 +404,7 @@ class App implements TrackerController {
   }
 
   /** Debounced per-order posting so multi-fill orders produce one message. */
-  private schedulePost(orderId: string): void {
+  private schedulePost(orderId: string, delayMs = POST_DEBOUNCE_MS): void {
     const existing = this.postTimers.get(orderId);
     if (existing) clearTimeout(existing);
     this.postTimers.set(
@@ -410,7 +414,7 @@ class App implements TrackerController {
         void this.postNewBet(orderId).catch((err) =>
           log.error('new bet post failed', { orderId, error: String(err) }),
         );
-      }, POST_DEBOUNCE_MS),
+      }, delayMs),
     );
   }
 
@@ -418,6 +422,23 @@ class App implements TrackerController {
     const bet = this.db.getBet(orderId);
     if (!bet || bet.posted_at !== null) return;
     const market = await this.classifier.classifyMarket(bet.market_ticker);
+    if (!parlayReadyToPost(market)) {
+      const attempt = this.parlayAttempts.get(orderId) ?? 0;
+      const delay = parlayRetryDelayMs(attempt, bet.first_fill_ts_ms, Date.now());
+      if (delay != null) {
+        this.parlayAttempts.set(orderId, attempt + 1);
+        log.info(`${bet.user_name}: parlay legs not ready, posting later`, {
+          user: bet.user_name,
+          orderId,
+          ticker: bet.market_ticker,
+          delay,
+        });
+        this.schedulePost(orderId, delay);
+        return;
+      }
+      this.classifier.settle(market);
+    }
+    this.parlayAttempts.delete(orderId);
     const backfilled = this.backfilledOrders.delete(orderId);
     const id = await this.poster.post(newBetEmbed(bet, market, { backfilled }));
     if (id !== null) {
@@ -599,6 +620,7 @@ class App implements TrackerController {
     this.leaderboard.stop();
     for (const t of this.postTimers.values()) clearTimeout(t);
     this.postTimers.clear();
+    this.parlayAttempts.clear();
     if (this.bot) await this.bot.stop();
     await this.poster.flush();
     this.db.close();
