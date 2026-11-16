@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { Client } from 'discord.js';
 import {
@@ -14,7 +15,10 @@ import {
   handleStatus,
   handleSync,
   handleUnregister,
+  describeBotToken,
+  describeDelayMs,
   nextGatewayDelayMs,
+  sessionResetDelayMs,
   normalizePem,
   type BotDeps,
   type ThinInteraction,
@@ -315,6 +319,24 @@ describe('handleStatus', () => {
     expect(msg).toContain('Bob (registered): disconnected');
   });
 
+  it('tells a rejected key to re-register', async () => {
+    const controller = fakeController({
+      statusList: vi.fn(() => [{ name: 'Cara', source: 'registered', connected: false, keyRejected: true }]),
+    });
+    const i = fakeInteraction();
+    await handleStatus(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)).toContain('Cara (registered): key rejected and deleted — run /register with a new key');
+  });
+
+  it('points a rejected env key at Railway instead of /register', async () => {
+    const controller = fakeController({
+      statusList: vi.fn(() => [{ name: 'Dan', source: 'env', connected: false, keyRejected: true }]),
+    });
+    const i = fakeInteraction();
+    await handleStatus(i, { restBase: 'x', controller });
+    expect(i.edits.at(-1)).toContain('Dan (env): key rejected — replace the USER_<n> key in Railway and restart');
+  });
+
   it('shows a friendly message when nobody is tracked', async () => {
     const controller = fakeController({ statusList: vi.fn(() => []) });
     const i = fakeInteraction();
@@ -394,6 +416,67 @@ describe('handleBets', () => {
   it('waits out a long gateway retry_after instead of probing early', () => {
     expect(nextGatewayDelayMs(30_000, 2_401_050)).toBe(2_401_050);
     expect(nextGatewayDelayMs(30_000, 0)).toBe(30_000);
+  });
+
+  it('listens for client errors so an emitted one cannot crash the process', async () => {
+    let created: EventEmitter | null = null;
+    const bot = new TrackerBot({
+      botToken: 't',
+      deps: { restBase: 'https://example.test', controller: fakeController() },
+      loginAttemptTimeoutMs: 1_000,
+      clientFactory: () => {
+        const client = new EventEmitter() as EventEmitter & Record<string, unknown>;
+        client.login = async () => 't';
+        client.destroy = async () => undefined;
+        created = client;
+        return client as unknown as Client;
+      },
+    });
+    await bot.start();
+
+    // An EventEmitter with no 'error' listener rethrows whatever it emits.
+    const emitter = created as unknown as EventEmitter;
+    expect(() => emitter.emit('error', new Error('gateway refused'))).not.toThrow();
+    expect(emitter.emit('error', new Error('gateway refused'))).toBe(true);
+    expect(emitter.emit('shardError', new Error('shard died'), 0)).toBe(true);
+    await bot.stop();
+  });
+
+  it('waits for the daily session reset instead of probing all day', () => {
+    const now = Date.parse('2026-11-08T18:03:45.462Z');
+    const err =
+      'Not enough sessions remaining to spawn 1 shards; only 0 remaining; ' +
+      'resets at 2026-11-09T06:42:11.967Z';
+    const wait = sessionResetDelayMs(err, now);
+    // The reset is ~12.6h out; a minute of padding keeps the retry off the boundary.
+    expect(wait).toBe(Date.parse('2026-11-09T06:42:11.967Z') - now + 60_000);
+    expect(nextGatewayDelayMs(Math.max(30_000, wait), 0)).toBe(wait);
+  });
+
+  it('ignores a reset time that is unparseable, missing, or already past', () => {
+    const now = Date.parse('2026-11-08T18:03:45.462Z');
+    expect(sessionResetDelayMs('An invalid token was provided.', now)).toBe(0);
+    expect(sessionResetDelayMs('Not enough sessions remaining; resets at soon', now)).toBe(0);
+    expect(
+      sessionResetDelayMs('Not enough sessions remaining; resets at 2026-11-08T00:00:00.000Z', now),
+    ).toBe(0);
+  });
+
+  it('reports a long wait in units a human reads', () => {
+    expect(describeDelayMs(30_000)).toBe('30s');
+    expect(describeDelayMs(300_000)).toBe('5 min');
+    expect(describeDelayMs(12.6 * 3_600_000)).toBe('12.6 h');
+  });
+
+  it('describes a bot token by shape without revealing it', () => {
+    const real = 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GaBcDe.fFgHiJkLmNoPqRsTuVwXyZ0123456789abc';
+    expect(describeBotToken(real)).toBe(`${real.length} chars, 3 parts`);
+    expect(describeBotToken(real)).not.toContain('GaBcDe');
+    expect(describeBotToken('')).toBe('empty');
+    expect(describeBotToken(`"${real}"`)).toContain('wrapped in quotes');
+    expect(describeBotToken(`${real}\n`)).toContain('surrounding whitespace');
+    expect(describeBotToken(`Bot ${real}`)).toContain("'Bot ' prefix");
+    expect(describeBotToken('MTIzNDU2Nzg5MDEyMzQ1Njc4')).toContain('1 parts');
   });
 
   it('relays the not-found error for an unknown name', async () => {

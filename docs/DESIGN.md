@@ -76,6 +76,7 @@ CREATE TABLE meta (
 -- cursor keys are namespaced per user:
 --   'fills_cursor_ts_ms:<userName>'    (last processed fill ts_ms for that user),
 --   'settlements_cursor_ts:<userName>' (unix seconds for min_ts param for that user)
+--   'rejected_key_id:<userName>'       (api key id Kalshi rejected; suppresses a repeat notice)
 
 CREATE TABLE fills (
   trade_id      TEXT PRIMARY KEY,          -- idempotency key
@@ -192,6 +193,8 @@ uniformly. `voided` (pnl exactly 0) counts in neither W nor L.
    `fees_micro += fee_micro`, update `last_fill_ts_ms`.
    - Cost uses the **side price**: YES buys cost `yes_price`, NO buys cost
      `$1 − yes_price` per contract.
+   - A buy on a bet that is already terminal (the order filled again after a full
+     sell) sets status back to `open`, clears `settled_at`, and keeps realized pnl.
 4. `action = 'sell'`: match FIFO against `bets` where
    `(user_name, market_ticker, side, status='open', open_qty_cc > 0)` ordered by
    `first_fill_ts_ms` — the `user_name` filter keeps users' positions from crossing
@@ -275,6 +278,9 @@ overlap harmless. REST fill rows map to WS shape (REST returns the same core fie
 - Posting is at-least-once intent, best-effort delivery: `posted_at` is set after a
   successful Discord POST; a crash mid-post can rarely double-post (accepted for
   personal use) but never drops a bet from the DB.
+- Win/loss posts set `result_posted_at` only after Discord accepts them. Startup
+  retries terminal bets where it is still null. Rows that were already terminal
+  when the column was added are stamped, so old results are not sent again.
 
 ## 8. Grading edge cases (explicit)
 
@@ -282,6 +288,7 @@ overlap harmless. REST fill rows map to WS shape (REST returns the same core fie
 |---|---|
 | Buy, hold to settlement | §5.3 binary payout vs cost |
 | Buy, sell everything early | FIFO close → `closed_early_*` by realized pnl; ticker's later settlement finds no open qty |
+| Buy more after that order was fully sold | Reopen to `open`, keep realized pnl; later settlement grades the new contracts |
 | Partial sell, rest settles | realized pnl from close + settlement pnl on remainder; single final status by total |
 | Scalar settlement | payout from `value` cents per YES contract; NO side gets `100 − value` |
 | Holding YES and NO simultaneously | separate bets (different orders), each graded on its own side |
@@ -343,6 +350,14 @@ gateway/interaction surface; all channel posting still goes through `DiscordPost
 Per-user pipelines (client + fill listener + reconciler + backfill) are owned by
 `UserManager` (`src/userManager.ts`) so they can be started/stopped/replaced at
 runtime; env users and stored `registered_users` are both started at boot.
+
+**Rejected keys** (`src/rejectedKeys.ts`): a Kalshi 401 at startup pauses that one
+account instead of exiting. The boot that finds it posts one channel notice, records
+the key id under `meta['rejected_key_id:<userName>']`, and, for a registered user,
+deletes the row from `registered_users` (bets and leaderboard history stay). Later
+boots skip an account whose key id still matches that mark, so a restart does not
+repost the notice; a different key id is tried again, and a successful start clears
+the mark.
 
 **Legacy single-user compatibility:** if no `USER_1_*` vars exist but
 `KALSHI_API_KEY_ID` does, one user is built from the legacy `KALSHI_API_KEY_ID` +

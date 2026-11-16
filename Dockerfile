@@ -1,9 +1,11 @@
 # ---- build stage ----
 FROM node:22-slim AS build
 WORKDIR /app
-# better-sqlite3 ships prebuilt binaries for linux x64/arm64; toolchain only as fallback
+# better-sqlite3 ships prebuilt binaries for linux x64/arm64, and this image has no
+# compiler, so a dropped prebuild download fails the build outright. npm's default two
+# retries are not enough on a builder with a flaky route to the registry.
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund --fetch-retries 5 --fetch-retry-maxtimeout 120000
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev

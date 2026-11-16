@@ -1,6 +1,7 @@
 import type { BetRow, LeaderboardRow } from '../db/index.js';
 import type { MarketInfo } from '../classify/index.js';
 import type { ImportedBet } from '../importPositions.js';
+import { describeMarket, looksLikeTicker } from '../marketLine.js';
 import { formatCc, formatMicroUsd, formatPriceMicro, proportionalShare, WIN_PAYOUT_MICRO_PER_CC } from '../money.js';
 import { netPnlMicro } from '../db/index.js';
 
@@ -93,8 +94,7 @@ type ComboPick = { side: 'yes' | 'no'; text: string };
  * Structured `mve_selected_legs` first; then the legacy comma-joined title
  * (`yes A,no B`) on market/event/yes subtitle.
  */
-function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
-  if (market?.comboLegs && market.comboLegs.length >= 2) return market.comboLegs;
+function packedLegs(market: MarketInfo | undefined): ComboPick[] | null {
   return (
     parseComboLegs(market?.marketTitle ?? '') ??
     parseComboLegs(market?.eventTitle ?? '') ??
@@ -102,40 +102,70 @@ function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
   );
 }
 
-function comboOneLiner(legs: ComboPick[]): string {
-  return legs.map((l) => `${l.side.toUpperCase()} ${l.text}`).join(` ${DOT} `);
+/**
+ * Structured legs first. A leg saved as a ticker (the lookup failed) uses the
+ * packed title Kalshi already sent on the parlay, at the same index.
+ */
+function comboLegsOf(market: MarketInfo | undefined): ComboPick[] | null {
+  const packed = packedLegs(market);
+  if (market?.comboLegs && market.comboLegs.length >= 2) {
+    return market.comboLegs.map((leg, i) => {
+      const fallback = packed?.[i];
+      const text = looksLikeTicker(leg.text) && fallback && fallback.side === leg.side ? fallback.text : leg.text;
+      return { side: leg.side, text };
+    });
+  }
+  return packed;
 }
 
-/** True when one label already says what the other says, so we don't repeat it. */
-function sameOrContains(a: string, b: string): boolean {
-  const left = a.toLowerCase();
-  const right = b.toLowerCase();
-  return left === right || left.includes(right) || right.includes(left);
+/** Leave room under Discord's 4096 description cap for the stake lines under the picks. */
+const PICKS_MAX = 3800;
+
+/**
+ * A parlay pasted into one `/bets` or import line, which also carries the side
+ * and the stake. Short enough that the whole line still fits in the description.
+ */
+const QUESTION_MAX = 3000;
+
+function clipLegBlock(lines: string[], max: number): string {
+  const full = lines.join('\n');
+  if (full.length <= max) return full;
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const restAfter = lines.length - (i + 1);
+    const note = restAfter > 0 ? `\n\u2026and ${restAfter} more` : '';
+    if (([...kept, lines[i]].join('\n') + note).length > max) {
+      if (kept.length === 0) return lines[i]!.slice(0, Math.max(1, max - 1)) + '\u2026';
+      return [...kept, `\u2026and ${lines.length - kept.length} more`].join('\n');
+    }
+    kept.push(lines[i]!);
+  }
+  return kept.join('\n');
 }
 
 /**
- * Human-readable market label: the game (event title) and the strike/line.
- * Kalshi totals now set market title to just the line ("Over 7.5 runs scored")
- * and put the matchup on the event ("Philadelphia vs Atlanta: Total Runs").
- * Only the bet's own side subtitle is used — never the opposite side.
+ * Human-readable market label. The side (YES/NO) is applied by the caller.
+ * `no_sub_title` is not a second line: on sports it repeats the yes label,
+ * and on 15-minute crypto the NO label is "Target price: TBD".
  */
 function marketQuestion(
-  side: 'yes' | 'no',
+  _side: 'yes' | 'no',
   marketTicker: string,
   market: MarketInfo | undefined,
 ): string {
   const legs = comboLegsOf(market);
-  if (legs) return comboOneLiner(legs);
+  if (legs) return clipLegBlock(legs.map((l) => `${l.side.toUpperCase()} ${l.text}`), QUESTION_MAX);
 
-  const line = side === 'yes' ? market?.yesSubTitle : market?.noSubTitle;
-  const candidates = [market?.eventTitle, market?.marketTitle, line].filter((s): s is string => Boolean(s?.trim()));
-  const parts: string[] = [];
-  for (const part of candidates) {
-    if (parts.some((kept) => sameOrContains(kept, part))) continue;
-    parts.push(part);
-  }
-  if (parts.length === 0) return marketTicker;
-  return parts.join(` ${DOT} `);
+  return (
+    describeMarket({
+      eventTitle: market?.eventTitle,
+      eventSubTitle: market?.eventSubTitle,
+      marketTitle: market?.marketTitle,
+      yesSubTitle: market?.yesSubTitle,
+      scope: market?.scope,
+      lineNote: market?.lineNote,
+    }) || marketTicker
+  );
 }
 
 function pickLine(side: 'yes' | 'no', text: string): string {
@@ -151,7 +181,7 @@ function pickLine(side: 'yes' | 'no', text: string): string {
 function picksBlock(bet: BetRow, market: MarketInfo | undefined): { text: string; combo: boolean } {
   const legs = comboLegsOf(market);
   if (legs) {
-    return { text: legs.map((l) => pickLine(l.side, l.text)).join('\n'), combo: true };
+    return { text: clipLegBlock(legs.map((l) => pickLine(l.side, l.text)), PICKS_MAX), combo: true };
   }
   return { text: pickLine(bet.side, marketQuestion(bet.side, bet.market_ticker, market)), combo: false };
 }
@@ -303,7 +333,7 @@ export function importSummaryEmbed(
   const embed: DiscordEmbed = {
     title: clip(`${name}'s active bets are now tracked`, 256),
     color: COLOR_BLUE,
-    description: clip(lines.join('\n') || 'No active bets.', 4096),
+    description: lines.length ? clipLegBlock(lines, 4096) : 'No active bets.',
     footer: { text: clip(`${imported.length} active bet${imported.length === 1 ? '' : 's'} imported`, 256) },
     timestamp: new Date().toISOString(),
   };
@@ -374,16 +404,19 @@ export function userBetsEmbed(
   userName: string,
   bets: BetRow[],
   marketInfoByTicker: Map<string, MarketInfo>,
+  settledTotals?: { count: number; netMicro: number },
 ): DiscordMessage {
   const name = userName?.trim() || 'Someone';
   const active = bets.filter((b) => b.status === 'open');
   const settled = bets.filter((b) => b.status !== 'open');
 
   const stakeTotal = active.reduce((acc, b) => acc + openCostMicro(b), 0);
-  const netTotal = settled.reduce((acc, b) => acc + netPnlMicro(b), 0);
+  // The list is capped. The header uses the real settled count and net when the caller has them.
+  const settledCount = settledTotals?.count ?? settled.length;
+  const netTotal = settledTotals?.netMicro ?? settled.reduce((acc, b) => acc + netPnlMicro(b), 0);
   const totals =
     `**${active.length}** active (${formatMicroUsd(stakeTotal)} at stake) ${DOT} ` +
-    `**${settled.length}** settled (net ${signedUsd(netTotal)})`;
+    `**${settledCount}** settled (net ${signedUsd(netTotal)})`;
 
   const seq: { text: string; bet: boolean }[] = [];
   if (active.length) {

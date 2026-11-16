@@ -190,7 +190,7 @@ describe('BetTrackerDb', () => {
     expect(db.getBet('order-1')!.status).toBe('voided');
   });
 
-  it('imports a position bet once (idempotent) as an open, posted, fee-free bet', () => {
+  it('imports a position bet as an open, posted, fee-free bet and adds a later remainder', () => {
     const input = {
       userName: 'Player 1',
       ticker: 'MKT-IMP',
@@ -200,15 +200,69 @@ describe('BetTrackerDb', () => {
       firstFillTsMs: 1_600_000_000_000,
     };
     expect(db.importPositionBet(input)).toBe(true);
-    expect(db.importPositionBet(input)).toBe(false); // deterministic order_id -> INSERT OR IGNORE
+    expect(db.importPositionBet({ ...input, qtyCc: 200, costMicro: 800_000 })).toBe(true);
     const bet = db.getBet('import:Player 1:MKT-IMP:yes')!;
-    expect(bet.qty_cc).toBe(1_000);
-    expect(bet.open_qty_cc).toBe(1_000);
-    expect(bet.cost_micro).toBe(4_000_000);
+    expect(bet.qty_cc).toBe(1_200);
+    expect(bet.open_qty_cc).toBe(1_200);
+    expect(bet.cost_micro).toBe(4_800_000);
     expect(bet.fees_micro).toBe(0); // lifetime Kalshi fees excluded to avoid skewing grading
     expect(bet.status).toBe('open');
     expect(bet.posted_at).not.toBeNull(); // announced via summary embed, not a new-bet post
     expect(bet.first_fill_ts_ms).toBe(1_600_000_000_000);
+  });
+
+  it('starts a new import row after the previous one is closed, and still grows a legacy id', () => {
+    const input = {
+      userName: 'Player 1',
+      ticker: 'MKT-IMP',
+      side: 'yes' as const,
+      qtyCc: 1_000,
+      costMicro: 4_000_000,
+      firstFillTsMs: 1_600_000_000_000,
+    };
+    db.importPositionBet(input);
+    db.db.prepare(`UPDATE bets SET status = 'closed_early_win', open_qty_cc = 0 WHERE order_id = ?`).run('import:Player 1:MKT-IMP:yes');
+    expect(db.importPositionBet({ ...input, qtyCc: 100, costMicro: 100_000 })).toBe(true);
+    expect(db.getBet('import:Player 1:MKT-IMP:yes:1')!.open_qty_cc).toBe(100);
+
+    db.db.prepare(`UPDATE bets SET order_id = ? WHERE order_id = ?`).run('import:Player 1:LEGACY', 'import:Player 1:MKT-IMP:yes:1');
+    db.db.prepare(`UPDATE bets SET status = 'open', open_qty_cc = 100, market_ticker = 'LEGACY' WHERE order_id = ?`).run('import:Player 1:LEGACY');
+    expect(db.importPositionBet({ ...input, ticker: 'LEGACY', qtyCc: 50, costMicro: 50_000 })).toBe(true);
+    expect(db.getBet('import:Player 1:LEGACY')!.qty_cc).toBe(150);
+  });
+
+  it('reopens a closed order when it fills again, then settlement grades the new contracts', () => {
+    db.processFill(fill({ tradeId: 'buy1', feeMicro: 0 })); // 10 @ 0.75
+    db.processFill(fill({ tradeId: 'sell1', action: 'sell', feeMicro: 0, yesPriceMicro: 900_000, tsMs: 1_700_000_100_000 }));
+    expect(db.getBet('order-1')!.status).toBe('closed_early_win');
+
+    db.processFill(fill({ tradeId: 'buy2', feeMicro: 0, tsMs: 1_700_000_200_000 }));
+    const reopened = db.getBet('order-1')!;
+    expect(reopened.status).toBe('open');
+    expect(reopened.open_qty_cc).toBe(1_000);
+    expect(reopened.qty_cc).toBe(2_000);
+    expect(reopened.realized_pnl_micro).toBe(1_500_000);
+
+    const res = db.applySettlement(settlement(), 'Player 1');
+    expect(res.gradedBets).toHaveLength(1);
+    expect(res.gradedBets[0]!.status).toBe('settled_win');
+    expect(res.gradedBets[0]!.realized_pnl_micro).toBe(4_000_000);
+  });
+
+  it('claims a result post once, and a crash marker is cleared for a retry', () => {
+    db.processFill(fill({ tradeId: 'a' }));
+    expect(db.claimResultPost('order-1')).toBe(false); // still open
+    db.applySettlement(settlement(), 'Player 1');
+    expect(db.getUnpostedResults().map((b) => b.order_id)).toEqual(['order-1']);
+    expect(db.claimResultPost('order-1')).toBe(true);
+    expect(db.claimResultPost('order-1')).toBe(false);
+    db.releaseResultPost('order-1');
+    db.db.prepare(`UPDATE bets SET result_posted_at = 0 WHERE order_id = ?`).run('order-1');
+    db.releaseResultPostClaims();
+    expect(db.claimResultPost('order-1')).toBe(true);
+    db.markResultPosted('order-1');
+    expect(db.claimResultPost('order-1')).toBe(false);
+    expect(db.getUnpostedResults()).toEqual([]);
   });
 
   it('sums a user open quantity on a ticker+side for the import overlap guard', () => {
@@ -313,6 +367,8 @@ describe('BetTrackerDb', () => {
     expect(bets).toHaveLength(3);
     expect(bets[0]!.order_id).toBe('open-1');
     expect(bets.slice(1).every((b) => b.status !== 'open')).toBe(true);
+    // 5 settled wins are in the database; the list only shows 2 of them.
+    expect(db.getSettledTotals('Player 1').count).toBe(5);
   });
 
   it('getBetsForUser is scoped to one user; getDistinctBetUserNames lists all', () => {
@@ -350,6 +406,9 @@ describe('BetTrackerDb', () => {
       sport: 'Other Sports',
       isSport: true,
       source: 'fallback',
+      scope: '1st Half Winner',
+      lineNote: 'including overtime',
+      eventSubTitle: 'CHA vs PHX (Nov 12)',
       comboLegs: [
         { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
         { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
@@ -360,6 +419,9 @@ describe('BetTrackerDb', () => {
       { side: 'yes', text: 'Lakers ML', marketTicker: 'KXLEG-A' },
       { side: 'no', text: 'Over 220.5', marketTicker: 'KXLEG-B' },
     ]);
+    expect(loaded?.scope).toBe('1st Half Winner');
+    expect(loaded?.lineNote).toBe('including overtime');
+    expect(loaded?.eventSubTitle).toBe('CHA vs PHX (Nov 12)');
   });
 
   it('treats missing combo_legs_json as undefined so stale KXMVE rows can refresh', () => {

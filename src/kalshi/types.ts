@@ -106,6 +106,7 @@ export interface RestMarket {
   subtitle?: string;
   yes_sub_title?: string;
   no_sub_title?: string;
+  rules_primary?: string;
   category?: string;
   mve_collection_ticker?: string;
   mve_selected_legs?: MveSelectedLeg[];
@@ -123,6 +124,7 @@ export interface RestEvent {
   title?: string;
   sub_title?: string;
   category?: string;
+  product_metadata?: { competition?: string; competition_scope?: string } | null;
   [k: string]: unknown;
 }
 

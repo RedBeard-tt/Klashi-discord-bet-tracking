@@ -16,7 +16,9 @@ const ENDPOINTS = {
 // Shared (non per-user) config. Per-user credentials are scanned separately because
 // their env var names are dynamic (USER_1_*, USER_2_*, ...).
 const envSchema = z.object({
-  DISCORD_BOT_TOKEN: z.string().min(1, 'DISCORD_BOT_TOKEN is required'),
+  // Trimmed: a token pasted into Railway with a trailing newline is refused by
+  // Discord with the same 401 as a reset one.
+  DISCORD_BOT_TOKEN: z.string().trim().min(1, 'DISCORD_BOT_TOKEN is required'),
   DISCORD_CHANNEL_ID: z.string().regex(/^\d{17,20}$/, 'DISCORD_CHANNEL_ID must be a numeric snowflake ID (17-20 digits)'),
   // Optional guild id: when set, slash commands register to that guild (instant);
   // otherwise they register globally (up to ~1h to propagate).

@@ -29,7 +29,14 @@ export class UserManager<P extends ManagedPipeline> {
     await this.stop(user.name); // replace-if-present: re-register swaps credentials
     const pipeline = this.factory(user);
     this.pipelines.set(user.name, pipeline);
-    await pipeline.start();
+    try {
+      await pipeline.start();
+    } catch (err) {
+      // A rejected key must not stay in the live set, or startup looks healthy while that account is dead.
+      this.pipelines.delete(user.name);
+      await pipeline.stop().catch(() => undefined);
+      throw err;
+    }
     return pipeline;
   }
 
