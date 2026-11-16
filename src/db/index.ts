@@ -650,7 +650,7 @@ export class BetTrackerDb implements MarketCache {
       return decryptSecret(value, this.encryptionKey);
     } catch {
       if (value.includes('PRIVATE KEY')) {
-        log.warn('registered user has a plaintext (pre-encryption) stored key; will encrypt on next migrate pass', {
+        log.error('registered user has a plaintext (pre-encryption) stored key; will encrypt on next migrate pass — run encryptLegacyPlaintextKeys() to fix', {
           user: userName,
         });
         return value;

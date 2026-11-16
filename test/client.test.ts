@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { KalshiApiError, KalshiClient } from '../src/kalshi/client.js';
+import { KalshiApiError, KalshiClient, fillTsMs } from '../src/kalshi/client.js';
 
 const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
   type: 'pkcs8',
@@ -25,6 +25,21 @@ function makeClient(handler: (url: URL, attempt: number) => Response | Promise<R
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 }
+
+describe('fillTsMs', () => {
+  it('parses created_time', () => {
+    expect(fillTsMs({ trade_id: 't', created_time: '2026-01-01T00:00:00Z' } as any)).toBe(Date.parse('2026-01-01T00:00:00Z'));
+  });
+  it('falls back to ts (seconds)', () => {
+    expect(fillTsMs({ trade_id: 't', ts: 1_700_000_000 } as any)).toBe(1_700_000_000_000);
+  });
+  it('throws when both created_time and ts are missing', () => {
+    expect(() => fillTsMs({ trade_id: 'x' } as any)).toThrow('has no parseable timestamp');
+  });
+  it('throws when created_time is invalid and ts is absent', () => {
+    expect(() => fillTsMs({ trade_id: 'x', created_time: 'not-a-date' } as any)).toThrow('has no parseable timestamp');
+  });
+});
 
 describe('KalshiClient', () => {
   it('paginates getAllFillsSince until cursor is empty and sorts oldest-first', async () => {
