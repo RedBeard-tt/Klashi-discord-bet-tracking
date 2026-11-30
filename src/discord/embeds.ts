@@ -263,7 +263,38 @@ export function updateEmbed(title: string, message: string): DiscordMessage {
   return { embeds: [embed] };
 }
 
-export function leaderboardEmbed(rows: LeaderboardRow[]): DiscordMessage {
+export function outsideSlipEmbed(slip: {
+  id: number;
+  display_name: string;
+  platform: string;
+  result: 'win' | 'loss' | 'push';
+  stake_micro: number;
+  payout_micro: number;
+  note: string | null;
+}): DiscordMessage {
+  const net = slip.payout_micro - slip.stake_micro;
+  const lines = [
+    `Stake ${formatMicroUsd(slip.stake_micro)}`,
+    `Cash back ${formatMicroUsd(slip.payout_micro)}`,
+    `Net ${net >= 0 ? '+' : ''}${formatMicroUsd(net)}`,
+  ];
+  if (slip.note) lines.push(slip.note);
+  lines.push('Counts on /outside only.');
+  const color = slip.result === 'win' ? COLOR_GREEN : slip.result === 'loss' ? COLOR_RED : COLOR_GREY;
+  const embed: DiscordEmbed = {
+    title: clip(`${slip.display_name} · ${slip.platform} · ${slip.result}`, 256),
+    color,
+    description: clip(lines.join('\n'), 4096),
+    footer: { text: `slip ${slip.id}` },
+    timestamp: new Date().toISOString(),
+  };
+  return { embeds: [embed] };
+}
+
+export function leaderboardEmbed(
+  rows: LeaderboardRow[],
+  labels: { title?: string; empty?: string } = {},
+): DiscordMessage {
   const totalNet = rows.reduce((acc, r) => acc + r.net_micro, 0);
   const totalW = rows.reduce((acc, r) => acc + r.wins, 0);
   const totalL = rows.reduce((acc, r) => acc + r.losses, 0);
@@ -299,11 +330,11 @@ export function leaderboardEmbed(rows: LeaderboardRow[]): DiscordMessage {
   }
 
   const embed: DiscordEmbed = {
-    title: `${TROPHY} Leaderboard`,
+    title: labels.title ?? `${TROPHY} Leaderboard`,
     color: COLOR_GOLD,
     description:
       rows.length === 0
-        ? 'No settled bets yet.'
+        ? (labels.empty ?? 'No settled bets yet.')
         : clip(`Overall: **${totalW}W${NDASH}${totalL}L${totalP ? ` (${totalP}P)` : ''}** ${DOT} net ${signedUsd(totalNet)}`, 4096),
     fields,
     timestamp: new Date().toISOString(),

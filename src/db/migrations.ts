@@ -166,6 +166,34 @@ ALTER TABLE markets ADD COLUMN line_note TEXT;
 ALTER TABLE markets ADD COLUMN competition_scope TEXT;
 `,
   },
+  {
+    name: '008_outside_slips',
+    // Settled bets filed from other books. Separate from `bets` so a bad slip
+    // cannot move Kalshi profit. The screenshot itself stays on the Discord message.
+    sql: `
+CREATE TABLE outside_slips (
+  id               INTEGER PRIMARY KEY,
+  discord_user_id  TEXT NOT NULL,
+  display_name     TEXT NOT NULL,
+  platform         TEXT NOT NULL,
+  result           TEXT NOT NULL CHECK (result IN ('win','loss','push')),
+  stake_micro      INTEGER NOT NULL CHECK (stake_micro >= 0),
+  payout_micro     INTEGER NOT NULL CHECK (payout_micro >= 0),
+  note             TEXT,
+  slip_hash        TEXT NOT NULL UNIQUE,
+  image_mime       TEXT NOT NULL,
+  message_id       TEXT,
+  created_at       INTEGER NOT NULL,
+  CHECK (
+    (result = 'win'  AND payout_micro > stake_micro) OR
+    (result = 'push' AND payout_micro = stake_micro) OR
+    (result = 'loss' AND payout_micro < stake_micro) OR
+    (result = 'loss' AND stake_micro = 0 AND payout_micro = 0)
+  )
+);
+CREATE INDEX idx_outside_slips_user ON outside_slips(discord_user_id, id);
+`,
+  },
 ];
 
 export function migrate(db: Database): void {

@@ -1,13 +1,13 @@
 import { loadConfig, type Config, type UserConfig } from './config.js';
 import { log, setLogLevel } from './log.js';
-import { BetTrackerDb, type BetRow } from './db/index.js';
+import { BetTrackerDb, type BetRow, type OutsideSlipInsert, type OutsideSlipRow } from './db/index.js';
 import { KalshiClient } from './kalshi/client.js';
 import { FillListener } from './kalshi/fillListener.js';
 import { normalizeRestFill } from './kalshi/normalize.js';
 import type { NormalizedFill } from './kalshi/types.js';
 import { Classifier, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
-import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
+import { importSummaryEmbed, leaderboardEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
 import { announceFeatureDeploy } from './releaseNote.js';
 import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
@@ -228,7 +228,7 @@ class App implements TrackerController {
       ? new TrackerBot({
           botToken: cfg.discordBotToken,
           guildId: cfg.discordGuildId,
-          deps: { restBase: cfg.kalshiRestBase, controller: this },
+          deps: { restBase: cfg.kalshiRestBase, betsChannelId: cfg.discordChannelId, controller: this },
         })
       : null;
   }
@@ -587,6 +587,30 @@ class App implements TrackerController {
 
   async postLeaderboardNow(): Promise<void> {
     await this.leaderboard.postNow();
+  }
+
+  async recordOutsideSlip(input: OutsideSlipInsert): Promise<{ slip: OutsideSlipRow } | { duplicate: true }> {
+    const slip = this.db.insertOutsideSlip(input);
+    if (slip === 'duplicate') return { duplicate: true };
+    return { slip };
+  }
+
+  async setOutsideSlipMessage(id: number, messageId: string): Promise<void> {
+    this.db.setOutsideSlipMessage(id, messageId);
+  }
+
+  async undoOutsideSlip(discordUserId: string, slipId?: number): Promise<OutsideSlipRow | null> {
+    const row = this.db.deleteOwnOutsideSlip(discordUserId, slipId);
+    if (row?.message_id) await this.poster.deleteMessage(row.message_id);
+    return row;
+  }
+
+  async postOutsideLeaderboardNow(): Promise<void> {
+    const rows = this.db.outsideLeaderboard();
+    const id = await this.poster.post(
+      leaderboardEmbed(rows, { title: '🏆 Outside leaderboard', empty: 'No outside slips yet.' }),
+    );
+    log.info('outside leaderboard posted', { messageId: id, users: rows.length });
   }
 
   async announce(text: string): Promise<void> {

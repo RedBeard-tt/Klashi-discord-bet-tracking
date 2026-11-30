@@ -9,12 +9,16 @@ import {
   disambiguateName,
   handleBets,
   handleLeaderboard,
+  handleOutside,
   handleRegisterCommand,
   handleRegisterModal,
   handleRegisterOpenModal,
   handleStatus,
+  handleSlip,
+  handleSlipUndo,
   handleSync,
   handleUnregister,
+  slashCommands,
   describeBotToken,
   describeDelayMs,
   nextGatewayDelayMs,
@@ -37,6 +41,10 @@ function fakeController(overrides: Partial<TrackerController> = {}): TrackerCont
     statusList: vi.fn(() => []),
     listBets: vi.fn(async () => ({ name: 'Alice', empty: true as const })),
     postLeaderboardNow: vi.fn(async () => {}),
+    recordOutsideSlip: vi.fn(async () => ({ duplicate: true as const })),
+    setOutsideSlipMessage: vi.fn(async () => {}),
+    undoOutsideSlip: vi.fn(async () => null),
+    postOutsideLeaderboardNow: vi.fn(async () => {}),
     announce: vi.fn(async () => {}),
     ...overrides,
   };
@@ -48,9 +56,11 @@ interface FakeInteraction extends ThinInteraction {
   replyEmbeds: DiscordEmbed[];
   editEmbeds: DiscordEmbed[];
   replyComponents: unknown[];
+  editFiles: { name: string; data: Buffer }[];
   deferred: boolean;
   modalShown: boolean;
   lastReplyEphemeral?: boolean;
+  lastDeferEphemeral?: boolean;
 }
 
 function fakeInteraction(opts: {
@@ -60,6 +70,12 @@ function fakeInteraction(opts: {
   userDisplayName?: string | null;
   username?: string;
   userId?: string;
+  channelId?: string | null;
+  attachment?: { url: string; size: number | null; contentType: string | null } | null;
+  /** Null means the reply has no message id. */
+  editId?: string | null;
+  /** Throw when the reply includes a file, so the fallback text reply still works. */
+  editThrows?: boolean;
 } = {}): FakeInteraction {
   const state = {
     replies: [] as string[],
@@ -67,16 +83,25 @@ function fakeInteraction(opts: {
     replyEmbeds: [] as DiscordEmbed[],
     editEmbeds: [] as DiscordEmbed[],
     replyComponents: [] as unknown[],
+    editFiles: [] as { name: string; data: Buffer }[],
     deferred: false,
     modalShown: false,
     lastReplyEphemeral: undefined as boolean | undefined,
+    lastDeferEphemeral: undefined as boolean | undefined,
   };
+  const hasOptions = opts.options !== undefined || opts.attachment !== undefined;
   return {
     ...state,
     user: { id: opts.userId ?? 'u1', username: opts.username ?? 'user1', displayName: opts.userDisplayName ?? null },
     member: opts.memberDisplayName === undefined ? null : { displayName: opts.memberDisplayName },
+    channelId: opts.channelId ?? null,
     fields: opts.fields ? { getTextInputValue: (id: string) => opts.fields![id] ?? '' } : undefined,
-    options: opts.options ? { getString: (name: string) => opts.options![name] ?? null } : undefined,
+    options: hasOptions
+      ? {
+          getString: (name: string) => opts.options?.[name] ?? null,
+          getAttachment: () => opts.attachment ?? null,
+        }
+      : undefined,
     async reply(o) {
       if (o.content !== undefined) this.replies.push(o.content);
       if (o.embeds) this.replyEmbeds.push(...o.embeds);
@@ -86,9 +111,14 @@ function fakeInteraction(opts: {
     async editReply(o) {
       if (o.content !== undefined) this.edits.push(o.content);
       if (o.embeds) this.editEmbeds.push(...o.embeds);
+      if (o.files) this.editFiles.push(...o.files);
+      if (opts.editThrows && o.files) throw new Error('discord down');
+      if (opts.editId === null) return undefined;
+      return { id: opts.editId ?? 'msg-1' };
     },
-    async deferReply() {
+    async deferReply(o) {
       this.deferred = true;
+      this.lastDeferEphemeral = o.ephemeral;
     },
     async showModal() {
       this.modalShown = true;
@@ -479,10 +509,187 @@ describe('handleBets', () => {
     expect(describeBotToken('MTIzNDU2Nzg5MDEyMzQ1Njc4')).toContain('1 parts');
   });
 
+  it('registers /slip with the attachment required and ahead of optional options', () => {
+    const commands = slashCommands() as Array<{
+      name: string;
+      description: string;
+      options?: Array<{ name: string; description: string; required?: boolean; type?: number }>;
+    }>;
+    for (const command of commands) {
+      expect(command.description.length).toBeLessThanOrEqual(100);
+      for (const option of command.options ?? []) {
+        expect(option.description.length).toBeLessThanOrEqual(100);
+      }
+    }
+    const slip = commands.find((c) => c.name === 'slip');
+    expect(slip?.options?.map((o) => o.name)).toEqual(['image', 'platform', 'result', 'stake', 'payout', 'note', 'book']);
+    const firstOptional = slip!.options!.findIndex((o) => !o.required);
+    expect(slip!.options!.slice(0, firstOptional).every((o) => o.required)).toBe(true);
+    expect(slip!.options!.slice(firstOptional).every((o) => !o.required)).toBe(true);
+    expect(slip!.options![0]).toMatchObject({ name: 'image', type: 11, required: true });
+    expect(commands.some((c) => c.name === 'slip-undo')).toBe(true);
+    expect(commands.some((c) => c.name === 'outside')).toBe(true);
+  });
+
   it('relays the not-found error for an unknown name', async () => {
     const controller = fakeController({ listBets: vi.fn(async () => ({ error: 'No tracked bets found for Zed.' })) });
     const i = fakeInteraction({ options: { user: 'Zed' } });
     await handleBets(i, { restBase: 'x', controller });
     expect(i.edits.at(-1)).toContain('No tracked bets found for Zed');
+  });
+});
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+
+function slipInteraction(over: {
+  options?: Record<string, string | null>;
+  channelId?: string | null;
+  attachment?: { url: string; size: number | null; contentType: string | null } | null;
+  editThrows?: boolean;
+  editId?: string | null;
+} = {}) {
+  return fakeInteraction({
+    channelId: over.channelId === undefined ? 'bets' : over.channelId,
+    userDisplayName: 'tjpta',
+    options: {
+      platform: 'prizepicks',
+      result: 'win',
+      stake: '10',
+      payout: '25.50',
+      note: 'Mahomes',
+      book: null,
+      ...over.options,
+    },
+    attachment:
+      over.attachment === undefined
+        ? { url: 'https://cdn.example/slip.png', size: PNG.length, contentType: 'image/png' }
+        : over.attachment,
+    editThrows: over.editThrows,
+    editId: over.editId,
+  });
+}
+
+describe('outside slip commands', () => {
+  const fetchImpl = (async () => new Response(PNG, { status: 200 })) as typeof fetch;
+
+  it('refuses a slip typed outside the bets channel', async () => {
+    const controller = fakeController();
+    const i = slipInteraction({ channelId: 'elsewhere' });
+    await handleSlip(i, { restBase: 'x', betsChannelId: 'bets', controller, fetchImpl });
+    expect(i.deferred).toBe(false);
+    expect(i.lastReplyEphemeral).toBe(true);
+    expect(i.replies[0]).toContain('bets channel');
+    expect(controller.recordOutsideSlip).not.toHaveBeenCalled();
+  });
+
+  it('rejects a bad dollar string after deferring in public', async () => {
+    const controller = fakeController();
+    const i = slipInteraction({ options: { stake: '$nope' } });
+    await handleSlip(i, { restBase: 'x', betsChannelId: 'bets', controller, fetchImpl });
+    expect(i.deferred).toBe(true);
+    expect(i.lastDeferEphemeral).toBe(false);
+    expect(i.edits.at(-1)).toContain('25 or 25.50');
+    expect(controller.recordOutsideSlip).not.toHaveBeenCalled();
+  });
+
+  it('rejects a win whose cash back is not more than the stake', async () => {
+    const controller = fakeController();
+    const i = slipInteraction({ options: { result: 'win', stake: '50', payout: '20' } });
+    await handleSlip(i, { restBase: 'x', betsChannelId: 'bets', controller, fetchImpl });
+    expect(i.edits.at(-1)).toContain('File it as a loss');
+    expect(controller.recordOutsideSlip).not.toHaveBeenCalled();
+  });
+
+  it('files a slip, posts the screenshot, and stores the message id', async () => {
+    const slip = {
+      id: 7,
+      discord_user_id: 'u1',
+      display_name: 'tjpta',
+      platform: 'PrizePicks',
+      result: 'win' as const,
+      stake_micro: 10_000_000,
+      payout_micro: 25_500_000,
+      note: 'Mahomes',
+      slip_hash: 'abc',
+      image_mime: 'image/png',
+      message_id: null,
+      created_at: 1,
+    };
+    const controller = fakeController({
+      recordOutsideSlip: vi.fn(async () => ({ slip })),
+    });
+    const i = slipInteraction();
+    await handleSlip(i, { restBase: 'x', betsChannelId: 'bets', controller, fetchImpl });
+    expect(controller.recordOutsideSlip).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: 'PrizePicks', result: 'win', stakeMicro: 10_000_000, payoutMicro: 25_500_000 }),
+    );
+    expect(i.editFiles).toEqual([{ name: 'slip.png', data: PNG }]);
+    expect(i.editEmbeds[0]?.footer?.text).toBe('slip 7');
+    expect(i.editEmbeds[0]?.description).toContain('Counts on /outside only.');
+    expect(i.editEmbeds[0]?.description).toContain('+$15.50');
+    expect(controller.setOutsideSlipMessage).toHaveBeenCalledWith(7, 'msg-1');
+  });
+
+  it('says when the screenshot was already filed', async () => {
+    const controller = fakeController({ recordOutsideSlip: vi.fn(async () => ({ duplicate: true as const })) });
+    const i = slipInteraction();
+    await handleSlip(i, { restBase: 'x', betsChannelId: 'bets', controller, fetchImpl });
+    expect(i.edits.at(-1)).toContain('already filed');
+    expect(i.editFiles).toHaveLength(0);
+  });
+
+  it('removes the row when Discord rejects the screenshot', async () => {
+    const slip = {
+      id: 3,
+      discord_user_id: 'u1',
+      display_name: 'tjpta',
+      platform: 'PrizePicks',
+      result: 'win' as const,
+      stake_micro: 10_000_000,
+      payout_micro: 25_500_000,
+      note: null,
+      slip_hash: 'abc',
+      image_mime: 'image/png',
+      message_id: null,
+      created_at: 1,
+    };
+    const controller = fakeController({ recordOutsideSlip: vi.fn(async () => ({ slip })) });
+    const i = slipInteraction({ editThrows: true });
+    await handleSlip(i, { restBase: 'x', betsChannelId: 'bets', controller, fetchImpl });
+    expect(controller.undoOutsideSlip).toHaveBeenCalledWith('u1', 3);
+    expect(i.edits.at(-1)).toContain('not recorded');
+  });
+
+  it('undo names the removed slip', async () => {
+    const controller = fakeController({
+      undoOutsideSlip: vi.fn(async () => ({
+        id: 4,
+        discord_user_id: 'u1',
+        display_name: 'tjpta',
+        platform: 'DraftKings',
+        result: 'loss' as const,
+        stake_micro: 50_000_000,
+        payout_micro: 20_000_000,
+        note: null,
+        slip_hash: 'h',
+        image_mime: 'image/png',
+        message_id: 'm',
+        created_at: 1,
+      })),
+    });
+    const i = fakeInteraction({ options: { slip: '4' } });
+    await handleSlipUndo(i, { restBase: 'x', controller });
+    expect(controller.undoOutsideSlip).toHaveBeenCalledWith('u1', 4);
+    expect(i.edits.at(-1)).toContain('DraftKings');
+    expect(i.edits.at(-1)).toContain('loss');
+    expect(i.edits.at(-1)).toContain('-$30.00');
+  });
+
+  it('posts the outside board without touching the Kalshi one', async () => {
+    const controller = fakeController();
+    const i = fakeInteraction();
+    await handleOutside(i, { restBase: 'x', controller });
+    expect(controller.postOutsideLeaderboardNow).toHaveBeenCalled();
+    expect(controller.postLeaderboardNow).not.toHaveBeenCalled();
   });
 });

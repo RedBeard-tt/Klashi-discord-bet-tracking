@@ -98,6 +98,27 @@ export class DiscordPoster {
     return this.queue;
   }
 
+  /**
+   * Delete one channel message. A failure is logged and swallowed: the slip row
+   * is already gone, and a Discord error must not take the process down.
+   * Stays off the post queue so a posting pause cannot block an undo.
+   */
+  async deleteMessage(messageId: string): Promise<void> {
+    if (!this.postingEnabled || !messageId) return;
+    try {
+      const res = await this.fetchImpl(`${this.url}/${encodeURIComponent(messageId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: this.authHeader },
+      });
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => '');
+        log.warn('could not delete slip message', { status: res.status, body: text.slice(0, 200) });
+      }
+    } catch (err) {
+      log.warn(`could not delete slip message: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private async send(message: DiscordMessage): Promise<string | null> {
     let softFailures = 0;
 

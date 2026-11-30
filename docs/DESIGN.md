@@ -303,7 +303,8 @@ wins = `settled_win + closed_early_win`, losses = `settled_loss + closed_early_l
 net = Σ `realized_pnl_micro − fees_micro`, plus a `bets` count. Sorted by net
 descending. Voided shown in a `Push` count. Every terminal bet counts (no sport
 filter). The embed renders one field per user (`LeaderboardRow`:
-`{ user_name, wins, losses, pushes, net_micro, bets }`).
+`{ user_name, wins, losses, pushes, net_micro, bets }`). Outside slips (§12) are
+a separate aggregate and are not included here.
 
 ## 10. Configuration
 
@@ -330,7 +331,9 @@ Discord vars are required.
 ## 11. Self-service registration (Discord slash commands)
 
 `src/discord/bot.ts` (`TrackerBot`) logs into the Discord gateway with the `Guilds`
-intent only and serves four slash commands (`client.application.commands.set`, scoped
+intent only and serves nine slash commands (`/register`, `/unregister`, `/sync`,
+`/leaderboard`, `/status`, `/bets`, `/slip`, `/slip-undo`, `/outside`;
+`client.application.commands.set`, scoped
 to `DISCORD_GUILD_ID` when set, otherwise global). Gateway login and command
 registration are **non-fatal**: on failure the bot logs "slash commands unavailable"
 and bet posting continues over REST (`DiscordPoster`). discord.js is used only for the
@@ -346,6 +349,15 @@ gateway/interaction surface; all channel posting still goes through `DiscordPost
   their historical bets and leaderboard entries.
 - `/leaderboard` posts the leaderboard now; `/status` lists tracked users (env +
   registered) and whether each listener is currently connected.
+- `/slip` files one settled bet from another book (Hard Rock, PrizePicks, Underdog,
+  DraftKings, or a named Other). It runs only in `DISCORD_CHANNEL_ID`. Payout is
+  cash that came back, including the stake. The screenshot is posted back on the
+  reply; the database stores the hash, mime type, and message id, not the bytes.
+  It counts on `/outside` only.
+- `/slip-undo` removes the caller's latest slip, or the id in the slip footer, and
+  deletes that channel message.
+- `/outside` posts the outside leaderboard to the bets channel. `/leaderboard` is
+  unchanged.
 
 Per-user pipelines (client + fill listener + reconciler + backfill) are owned by
 `UserManager` (`src/userManager.ts`) so they can be started/stopped/replaced at
@@ -363,3 +375,34 @@ the mark.
 `KALSHI_API_KEY_ID` does, one user is built from the legacy `KALSHI_API_KEY_ID` +
 `KALSHI_PRIVATE_KEY`/`KALSHI_PRIVATE_KEY_PATH`, named from `USER_NAME` (default
 `Player 1`, matching migration 002's default).
+
+## 12. Outside slips
+
+Settled bets from other books live in `outside_slips` (migration `008_outside_slips`),
+not in `bets`. One screenshot is one row: a parlay, a flex, or a casino ticket is not
+split. There is no open-slip tracking and no grading pass.
+
+Payout is cash that came back, including the stake. Net is `payout_micro − stake_micro`.
+The table rejects anything else:
+
+| Result | Rule |
+|---|---|
+| win | payout > stake (a bonus win is stake 0 and payout > 0) |
+| push | payout = stake |
+| loss | payout < stake, including a total loss typed as 0 |
+| lost bonus | stake 0, payout 0, result loss |
+
+A slip whose badge says won but whose cash back is less than the stake is filed as a
+loss. Money is integer micro-dollars, parsed with `parseDollarsToMicro` after `$` and
+commas are stripped.
+
+The row stores Discord user id, the display name at filing time, the book label, the
+result, stake, payout, an optional note, the SHA-256 of the screenshot, its mime type,
+and the Discord message id of the bot's reply. The image bytes are not stored. A second
+insert of the same bytes is a no-op reply ("already filed"). `/slip` downloads the
+attachment only after deferring, caps it at 8MB, and accepts png, jpeg, or webp.
+
+`/outside` groups by Discord user id. The name on the board is `registered_users.name`
+when that Discord id has a row (the name column only; the stored key is not decrypted),
+otherwise the newest slip's display name. Sorted by net, same record line as §9.
+`db.leaderboard()` still reads `bets` only, and a settlement still posts that board only.

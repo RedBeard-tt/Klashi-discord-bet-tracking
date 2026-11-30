@@ -64,6 +64,35 @@ export interface LeaderboardRow {
   bets: number;
 }
 
+export type OutsideSlipResult = 'win' | 'loss' | 'push';
+
+export interface OutsideSlipInsert {
+  discordUserId: string;
+  displayName: string;
+  platform: string;
+  result: OutsideSlipResult;
+  stakeMicro: number;
+  payoutMicro: number;
+  note: string | null;
+  slipHash: string;
+  imageMime: string;
+}
+
+export interface OutsideSlipRow {
+  id: number;
+  discord_user_id: string;
+  display_name: string;
+  platform: string;
+  result: OutsideSlipResult;
+  stake_micro: number;
+  payout_micro: number;
+  note: string | null;
+  slip_hash: string;
+  image_mime: string;
+  message_id: string | null;
+  created_at: number;
+}
+
 export interface RegisteredUser {
   discord_user_id: string;
   name: string;
@@ -737,6 +766,82 @@ export class BetTrackerDb implements MarketCache {
     return this.db.prepare('DELETE FROM registered_users WHERE name = ?').run(name).changes > 0;
   }
 
+  // ---------- outside slips (other books; never mixed into Kalshi totals) ----------
+
+  /** Insert a filed slip. `'duplicate'` when the screenshot hash is already stored. */
+  insertOutsideSlip(input: OutsideSlipInsert): OutsideSlipRow | 'duplicate' {
+    try {
+      const info = this.db
+        .prepare(
+          `INSERT INTO outside_slips (
+             discord_user_id, display_name, platform, result, stake_micro, payout_micro,
+             note, slip_hash, image_mime, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.discordUserId,
+          input.displayName.trim() || 'Someone',
+          input.platform,
+          input.result,
+          input.stakeMicro,
+          input.payoutMicro,
+          input.note?.trim() || null,
+          input.slipHash,
+          input.imageMime,
+          Date.now(),
+        );
+      return this.db.prepare('SELECT * FROM outside_slips WHERE id = ?').get(info.lastInsertRowid) as OutsideSlipRow;
+    } catch (err) {
+      if (sqliteCode(err) === 'SQLITE_CONSTRAINT_UNIQUE') return 'duplicate';
+      throw err;
+    }
+  }
+
+  setOutsideSlipMessage(id: number, messageId: string): void {
+    this.db.prepare('UPDATE outside_slips SET message_id = ? WHERE id = ?').run(messageId, id);
+  }
+
+  /** Delete the caller's slip. Omit id to remove the newest. Null when it is not theirs. */
+  deleteOwnOutsideSlip(discordUserId: string, id?: number): OutsideSlipRow | null {
+    const row = (
+      id == null
+        ? this.db
+            .prepare('SELECT * FROM outside_slips WHERE discord_user_id = ? ORDER BY id DESC LIMIT 1')
+            .get(discordUserId)
+        : this.db.prepare('SELECT * FROM outside_slips WHERE id = ? AND discord_user_id = ?').get(id, discordUserId)
+    ) as OutsideSlipRow | undefined;
+    if (!row) return null;
+    this.db.prepare('DELETE FROM outside_slips WHERE id = ? AND discord_user_id = ?').run(row.id, discordUserId);
+    return row;
+  }
+
+  /**
+   * Outside board. Name is the Kalshi tracker name when this Discord id is registered,
+   * otherwise the newest slip's display name. Does not read the private key.
+   */
+  outsideLeaderboard(): LeaderboardRow[] {
+    return this.db
+      .prepare(
+        `SELECT
+           COALESCE(r.name, latest.display_name) AS user_name,
+           SUM(CASE WHEN s.result = 'win' THEN 1 ELSE 0 END) AS wins,
+           SUM(CASE WHEN s.result = 'loss' THEN 1 ELSE 0 END) AS losses,
+           SUM(CASE WHEN s.result = 'push' THEN 1 ELSE 0 END) AS pushes,
+           SUM(s.payout_micro - s.stake_micro) AS net_micro,
+           COUNT(*) AS bets
+         FROM outside_slips s
+         LEFT JOIN registered_users r ON r.discord_user_id = s.discord_user_id
+         LEFT JOIN (
+           SELECT discord_user_id, display_name
+           FROM outside_slips
+           WHERE id IN (SELECT MAX(id) FROM outside_slips GROUP BY discord_user_id)
+         ) latest ON latest.discord_user_id = s.discord_user_id
+         GROUP BY s.discord_user_id
+         ORDER BY net_micro DESC`,
+      )
+      .all() as LeaderboardRow[];
+  }
+
   // ---------- leaderboard ----------
 
   leaderboard(): LeaderboardRow[] {
@@ -756,6 +861,10 @@ export class BetTrackerDb implements MarketCache {
       )
       .all() as LeaderboardRow[];
   }
+}
+
+function sqliteCode(err: unknown): string | undefined {
+  return typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : undefined;
 }
 
 function payoutPerContract(result: 'yes' | 'no' | 'scalar', side: 'yes' | 'no', valueMicro: number | null): number {

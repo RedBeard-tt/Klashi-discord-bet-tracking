@@ -16,9 +16,23 @@ import {
   type Interaction,
   type ModalSubmitInteraction,
 } from 'discord.js';
+import type { OutsideSlipInsert, OutsideSlipRow } from '../db/index.js';
 import { KalshiClient } from '../kalshi/client.js';
 import { log } from '../log.js';
-import type { DiscordEmbed, DiscordMessage } from './embeds.js';
+import { formatMicroUsd } from '../money.js';
+import {
+  SLIP_NOTE_MAX,
+  SLIP_PLATFORMS,
+  SlipReadError,
+  hashSlip,
+  parseSlipDollars,
+  readSlipImage,
+  resolveSlipPlatform,
+  slipFileName,
+  slipPayoutError,
+  type SlipResultName,
+} from '../slips.js';
+import { outsideSlipEmbed, type DiscordEmbed, type DiscordMessage } from './embeds.js';
 
 const MODAL_ID = 'register_modal';
 const REGISTER_OPEN_MODAL_ID = 'register_open_modal';
@@ -54,6 +68,12 @@ export interface TrackerController {
    */
   listBets(input: ListBetsInput): Promise<ListBetsResult>;
   postLeaderboardNow(): Promise<void>;
+  /** File one settled slip from another book. `'duplicate'` when the screenshot hash already exists. */
+  recordOutsideSlip(input: OutsideSlipInsert): Promise<{ slip: OutsideSlipRow } | { duplicate: true }>;
+  setOutsideSlipMessage(id: number, messageId: string): Promise<void>;
+  /** Remove the caller's slip and its channel message. Omit id for the newest. */
+  undoOutsideSlip(discordUserId: string, slipId?: number): Promise<OutsideSlipRow | null>;
+  postOutsideLeaderboardNow(): Promise<void>;
   /** Non-ephemeral channel notice via the existing DiscordPoster ops embed. */
   announce(text: string): Promise<void>;
 }
@@ -83,10 +103,19 @@ export type CredentialValidator = (creds: {
   privateKeyPem: string;
 }) => Promise<void>;
 
+export interface SlipAttachment {
+  url: string;
+  size: number | null;
+  contentType: string | null;
+}
+
 export interface BotDeps {
   restBase: string;
+  /** Bets channel. `/slip` is refused everywhere else. Missing means refuse. */
+  betsChannelId?: string;
   controller: TrackerController;
   validate?: CredentialValidator;
+  fetchImpl?: typeof fetch;
 }
 
 /**
@@ -97,16 +126,25 @@ export interface BotDeps {
 export interface ThinInteraction {
   readonly user: { id: string; username: string; displayName?: string | null };
   readonly member: { displayName?: string | null } | null;
+  /** Channel the command was typed in. Null when the interaction has none. */
+  readonly channelId?: string | null;
   readonly fields?: { getTextInputValue(customId: string): string };
   /** Slash-command options (chat input commands only). */
-  readonly options?: { getString(name: string): string | null };
+  readonly options?: {
+    getString(name: string): string | null;
+    getAttachment?(name: string): SlipAttachment | null;
+  };
   reply(opts: {
     content?: string;
     embeds?: DiscordEmbed[];
     ephemeral?: boolean;
     components?: unknown[];
   }): Promise<unknown>;
-  editReply(opts: { content?: string; embeds?: DiscordEmbed[] }): Promise<unknown>;
+  editReply(opts: {
+    content?: string;
+    embeds?: DiscordEmbed[];
+    files?: { name: string; data: Buffer }[];
+  }): Promise<unknown>;
   deferReply(opts: { ephemeral?: boolean }): Promise<unknown>;
   showModal(modal: unknown): Promise<unknown>;
 }
@@ -157,6 +195,44 @@ export function slashCommands(): unknown[] {
       .setName('bets')
       .setDescription('Privately show a user\u2019s tracked bets (defaults to you)')
       .addStringOption((o) => o.setName('user').setDescription('Tracked display name (defaults to you)').setRequired(false)),
+    new SlashCommandBuilder()
+      .setName('slip')
+      .setDescription('File a settled bet from another book. It counts on /outside only.')
+      .addAttachmentOption((o) => o.setName('image').setDescription('Screenshot of the settled slip').setRequired(true))
+      .addStringOption((o) =>
+        o
+          .setName('platform')
+          .setDescription('Where the bet was placed')
+          .setRequired(true)
+          .addChoices(...SLIP_PLATFORMS.map((p) => ({ name: p.name, value: p.value }))),
+      )
+      .addStringOption((o) =>
+        o
+          .setName('result')
+          .setDescription('How the slip settled')
+          .setRequired(true)
+          .addChoices(
+            { name: 'Win', value: 'win' },
+            { name: 'Loss', value: 'loss' },
+            { name: 'Push', value: 'push' },
+          ),
+      )
+      .addStringOption((o) => o.setName('stake').setDescription('Stake in dollars, like 25 or 25.50').setRequired(true))
+      .addStringOption((o) =>
+        o
+          .setName('payout')
+          .setDescription('Cash back including stake. A loss is what came back, or 0.')
+          .setRequired(true),
+      )
+      .addStringOption((o) => o.setName('note').setDescription('Short label, such as the game').setRequired(false))
+      .addStringOption((o) => o.setName('book').setDescription('Book name when platform is Other').setRequired(false)),
+    new SlashCommandBuilder()
+      .setName('slip-undo')
+      .setDescription('Remove one of your outside slips')
+      .addStringOption((o) =>
+        o.setName('slip').setDescription('Slip id from the footer. Omit to remove your latest.').setRequired(false),
+      ),
+    new SlashCommandBuilder().setName('outside').setDescription('Post the leaderboard of bets filed from other books'),
   ].map((c) => c.toJSON());
 }
 
@@ -343,6 +419,138 @@ export async function handleBets(i: ThinInteraction, deps: BotDeps): Promise<voi
   await i.editReply({ embeds: result.embed.embeds });
 }
 
+const SLIP_RESULTS = new Set<SlipResultName>(['win', 'loss', 'push']);
+
+function messageIdOf(sent: unknown): string | null {
+  if (sent && typeof sent === 'object' && 'id' in sent && typeof (sent as { id: unknown }).id === 'string') {
+    return (sent as { id: string }).id;
+  }
+  return null;
+}
+
+/** `/slip` files one settled bet from another book onto the outside board. */
+export async function handleSlip(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  if (!deps.betsChannelId || i.channelId !== deps.betsChannelId) {
+    await i.reply({ content: 'File slips in the bets channel.', ephemeral: true });
+    return;
+  }
+  await i.deferReply({ ephemeral: false });
+  const who = resolveDisplayName(i);
+  try {
+    const platformRaw = i.options?.getString('platform') ?? '';
+    const resultRaw = i.options?.getString('result') ?? '';
+    const noteRaw = i.options?.getString('note');
+    const bookRaw = i.options?.getString('book');
+    if (!SLIP_RESULTS.has(resultRaw as SlipResultName)) {
+      await i.editReply({ content: 'Result has to be win, loss, or push.' });
+      return;
+    }
+    const result = resultRaw as SlipResultName;
+    const platform = resolveSlipPlatform(platformRaw, bookRaw ?? null);
+    if (typeof platform !== 'string') {
+      await i.editReply({ content: platform.error });
+      return;
+    }
+    if (noteRaw && noteRaw.trim().length > SLIP_NOTE_MAX) {
+      await i.editReply({ content: 'Note has to be 200 characters or less.' });
+      return;
+    }
+    let stakeMicro: number;
+    let payoutMicro: number;
+    try {
+      stakeMicro = parseSlipDollars(i.options?.getString('stake') ?? '');
+      payoutMicro = parseSlipDollars(i.options?.getString('payout') ?? '');
+    } catch (err) {
+      const content = err instanceof SlipReadError ? err.message : 'Use a dollar amount like 25 or 25.50.';
+      await i.editReply({ content });
+      return;
+    }
+    const payoutError = slipPayoutError(result, stakeMicro, payoutMicro);
+    if (payoutError) {
+      await i.editReply({ content: payoutError });
+      return;
+    }
+    const attachment = i.options?.getAttachment?.('image') ?? null;
+    if (!attachment) {
+      await i.editReply({ content: 'Attach a png, jpeg, or webp screenshot.' });
+      return;
+    }
+    const image = await readSlipImage(attachment, deps.fetchImpl ?? fetch);
+    const recorded = await deps.controller.recordOutsideSlip({
+      discordUserId: i.user.id,
+      displayName: who,
+      platform,
+      result,
+      stakeMicro,
+      payoutMicro,
+      note: noteRaw?.trim() || null,
+      slipHash: hashSlip(image.bytes),
+      imageMime: image.mime,
+    });
+    if ('duplicate' in recorded) {
+      await i.editReply({ content: 'This screenshot is already filed.' });
+      return;
+    }
+    let sent: unknown;
+    try {
+      sent = await i.editReply({
+        embeds: outsideSlipEmbed(recorded.slip).embeds,
+        files: [{ name: slipFileName(image.mime), data: image.bytes }],
+      });
+    } catch (err) {
+      await deps.controller.undoOutsideSlip(i.user.id, recorded.slip.id);
+      log.warn(`${who}: slip reply failed, row removed`, { user: who, error: String(err) });
+      await i.editReply({ content: 'Could not post the slip, so it was not recorded.' }).catch(() => undefined);
+      return;
+    }
+    const messageId = messageIdOf(sent);
+    if (messageId) {
+      await deps.controller.setOutsideSlipMessage(recorded.slip.id, messageId);
+    } else {
+      log.warn(`${who}: slip posted without a message id`, { user: who, slip: recorded.slip.id });
+    }
+  } catch (err) {
+    const content = err instanceof SlipReadError ? err.message : 'Could not file that slip.';
+    log.error(`${who}: slip failed`, { user: who, error: String(err) });
+    await i.editReply({ content }).catch(() => undefined);
+  }
+}
+
+/** `/slip-undo` removes the caller's latest slip, or the id in the footer. */
+export async function handleSlipUndo(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  await i.deferReply({ ephemeral: true });
+  const raw = i.options?.getString('slip')?.trim();
+  let slipId: number | undefined;
+  if (raw) {
+    if (!/^\d+$/.test(raw)) {
+      await i.editReply({ content: 'Slip id has to be the number in the slip footer.' });
+      return;
+    }
+    slipId = Number(raw);
+    if (!Number.isSafeInteger(slipId)) {
+      await i.editReply({ content: 'Slip id has to be the number in the slip footer.' });
+      return;
+    }
+  }
+  const removed = await deps.controller.undoOutsideSlip(i.user.id, slipId);
+  if (!removed) {
+    await i.editReply({
+      content: slipId ? 'That slip is not yours, or it is already gone.' : 'You have no outside slips to remove.',
+    });
+    return;
+  }
+  const net = removed.payout_micro - removed.stake_micro;
+  const shown = `${net >= 0 ? '+' : ''}${formatMicroUsd(net)}`;
+  await i.editReply({ content: `Removed slip ${removed.id}: ${removed.platform}, ${removed.result}, ${shown} net.` });
+}
+
+/** `/outside` posts the other-books board to the bets channel. */
+export async function handleOutside(i: ThinInteraction, deps: BotDeps): Promise<void> {
+  await i.deferReply({ ephemeral: true });
+  await deps.controller.postOutsideLeaderboardNow();
+  await i.editReply({ content: 'Posted the outside leaderboard.' });
+}
+
 // ---- gateway wiring (not unit-tested; failures are non-fatal) ----
 
 function adapt(i: ChatInputCommandInteraction | ModalSubmitInteraction | ButtonInteraction): ThinInteraction {
@@ -353,8 +561,18 @@ function adapt(i: ChatInputCommandInteraction | ModalSubmitInteraction | ButtonI
   return {
     user: { id: i.user.id, username: i.user.username, displayName: i.user.displayName },
     member: memberDisplayName === null ? null : { displayName: memberDisplayName },
+    channelId: i.channelId,
     fields: i.isModalSubmit() ? { getTextInputValue: (id: string) => i.fields.getTextInputValue(id) } : undefined,
-    options: i.isChatInputCommand() ? { getString: (name: string) => i.options.getString(name) } : undefined,
+    options: i.isChatInputCommand()
+      ? {
+          getString: (name: string) => i.options.getString(name),
+          getAttachment: (name: string) => {
+            const file = i.options.getAttachment(name);
+            if (!file) return null;
+            return { url: file.url, size: file.size, contentType: file.contentType ?? null };
+          },
+        }
+      : undefined,
     reply: (opts) =>
       i.reply({
         content: opts.content,
@@ -362,7 +580,12 @@ function adapt(i: ChatInputCommandInteraction | ModalSubmitInteraction | ButtonI
         components: opts.components as never,
         flags: opts.ephemeral ? MessageFlags.Ephemeral : undefined,
       }),
-    editReply: (opts) => i.editReply({ content: opts.content, embeds: opts.embeds as never }),
+    editReply: (opts) =>
+      i.editReply({
+        content: opts.content,
+        embeds: opts.embeds as never,
+        files: opts.files?.map((f) => ({ attachment: f.data, name: f.name })),
+      }),
     deferReply: (opts) => i.deferReply({ flags: opts.ephemeral ? MessageFlags.Ephemeral : undefined }),
     showModal: (modal) => {
       if (i.isChatInputCommand() || i.isButton()) return i.showModal(modal as ModalBuilder);
@@ -592,6 +815,12 @@ export class TrackerBot {
           return handleStatus(thin, this.opts.deps);
         case 'bets':
           return handleBets(thin, this.opts.deps);
+        case 'slip':
+          return handleSlip(thin, this.opts.deps);
+        case 'slip-undo':
+          return handleSlipUndo(thin, this.opts.deps);
+        case 'outside':
+          return handleOutside(thin, this.opts.deps);
         default:
           return;
       }
