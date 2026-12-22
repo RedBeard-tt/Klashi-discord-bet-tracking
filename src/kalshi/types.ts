@@ -96,6 +96,8 @@ export interface MveSelectedLeg {
   event_ticker?: string;
   market_ticker?: string;
   side?: string;
+  /** Present after the combo is determined. YES payout of this leg, as a dollar string. */
+  yes_settlement_value_dollars?: string | null;
 }
 
 /** Subset of GET /markets/{ticker} response we need. */

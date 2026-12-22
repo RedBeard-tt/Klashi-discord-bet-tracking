@@ -323,6 +323,64 @@ describe('settlementEmbed', () => {
     expect(e.description).toContain('Ousmane Dembele: 1+');
     expect(e.description!.split('\n').length).toBeGreaterThanOrEqual(3);
   });
+
+  it('marks each parlay pick on a settled loss and leaves a missing value unmarked', () => {
+    const mve: MarketInfo = {
+      marketTicker: 'KXMVE-LOSS',
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      comboLegs: [
+        { side: 'yes', text: 'Mahomes 2+ passing touchdowns', marketTicker: 'KXLEG-A' },
+        { side: 'yes', text: 'Chiefs moneyline', marketTicker: 'KXLEG-B' },
+        { side: 'no', text: 'Over 47.5', marketTicker: 'KXLEG-C' },
+      ],
+    };
+    const e = settlementEmbed(
+      bet({
+        user_name: 'Travis',
+        market_ticker: mve.marketTicker,
+        status: 'settled_loss',
+        open_qty_cc: 0,
+        realized_pnl_micro: -12_400_000,
+        fees_micro: 0,
+      }),
+      mve,
+      ['hit', 'miss', null],
+    ).embeds![0]!;
+    const lines = e.description!.split('\n');
+    expect(e.title).toBe('Travis lost -$12.40');
+    expect(lines[0]).toBe('✅ 🟢 **YES** · Mahomes 2+ passing touchdowns');
+    expect(lines[1]).toBe('❌ 🟢 **YES** · Chiefs moneyline');
+    expect(lines[2]).toBe('🔴 **NO** · Over 47.5');
+    expect(e.description).not.toContain('Missed');
+  });
+
+  it('does not mark parlay picks on a win or an early close', () => {
+    const mve: MarketInfo = {
+      marketTicker: 'KXMVE-WIN',
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      comboLegs: [
+        { side: 'yes', text: 'Leg A', marketTicker: 'KXLEG-A' },
+        { side: 'yes', text: 'Leg B', marketTicker: 'KXLEG-B' },
+      ],
+    };
+    const win = settlementEmbed(
+      bet({ market_ticker: mve.marketTicker, status: 'settled_win', realized_pnl_micro: 2_500_000, open_qty_cc: 0 }),
+      mve,
+      ['hit', 'hit'],
+    ).embeds![0]!;
+    expect(win.description!.split('\n')[0]).toBe('🟢 **YES** · Leg A');
+
+    const early = settlementEmbed(
+      bet({ market_ticker: mve.marketTicker, status: 'closed_early_loss', realized_pnl_micro: -1_000_000 }),
+      mve,
+      ['hit', 'miss'],
+    ).embeds![0]!;
+    expect(early.description!.split('\n')[0]).toBe('🟢 **YES** · Leg A');
+  });
 });
 
 describe('updateEmbed', () => {

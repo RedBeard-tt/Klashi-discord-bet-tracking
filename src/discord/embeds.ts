@@ -4,6 +4,7 @@ import type { ImportedBet } from '../importPositions.js';
 import { describeMarket, looksLikeTicker } from '../marketLine.js';
 import { formatCc, formatMicroUsd, formatPriceMicro, proportionalShare, WIN_PAYOUT_MICRO_PER_CC } from '../money.js';
 import { netPnlMicro } from '../db/index.js';
+import type { LegMark } from '../parlayLegs.js';
 
 /**
  * Discord embed builders. Limits enforced per
@@ -168,9 +169,12 @@ function marketQuestion(
   );
 }
 
-function pickLine(side: 'yes' | 'no', text: string): string {
+function pickLine(side: 'yes' | 'no', text: string, mark?: LegMark | null): string {
   const emoji = side === 'yes' ? YES_EMOJI : NO_EMOJI;
-  return `${emoji} **${side.toUpperCase()}** ${DOT} ${text}`;
+  const line = `${emoji} **${side.toUpperCase()}** ${DOT} ${text}`;
+  if (mark === 'hit') return `${WIN_EMOJI} ${line}`;
+  if (mark === 'miss') return `${LOSS_EMOJI} ${line}`;
+  return line;
 }
 
 /**
@@ -178,10 +182,20 @@ function pickLine(side: 'yes' | 'no', text: string): string {
  * Combo markets render one line per leg; single markets render one line for the
  * market question tagged with the side actually bet.
  */
-function picksBlock(bet: BetRow, market: MarketInfo | undefined): { text: string; combo: boolean } {
+function picksBlock(
+  bet: BetRow,
+  market: MarketInfo | undefined,
+  legMarks?: Array<LegMark | null>,
+): { text: string; combo: boolean } {
   const legs = comboLegsOf(market);
   if (legs) {
-    return { text: clipLegBlock(legs.map((l) => pickLine(l.side, l.text)), PICKS_MAX), combo: true };
+    return {
+      text: clipLegBlock(
+        legs.map((l, i) => pickLine(l.side, l.text, legMarks?.[i])),
+        PICKS_MAX,
+      ),
+      combo: true,
+    };
   }
   return { text: pickLine(bet.side, marketQuestion(bet.side, bet.market_ticker, market)), combo: false };
 }
@@ -221,7 +235,11 @@ export function newBetEmbed(bet: BetRow, market: MarketInfo | undefined, opts: {
   return { embeds: [embed] };
 }
 
-export function settlementEmbed(bet: BetRow, market: MarketInfo | undefined): DiscordMessage {
+export function settlementEmbed(
+  bet: BetRow,
+  market: MarketInfo | undefined,
+  legMarks?: Array<LegMark | null>,
+): DiscordMessage {
   const net = netPnlMicro(bet);
   const won = bet.status === 'settled_win' || bet.status === 'closed_early_win';
   const push = bet.status === 'voided';
@@ -230,7 +248,9 @@ export function settlementEmbed(bet: BetRow, market: MarketInfo | undefined): Di
   const netStr = signedUsd(net);
 
   const outcome = push ? `${name} pushed` : won ? `${name} won ${netStr}` : `${name} lost ${netStr}`;
-  const { text: picks } = picksBlock(bet, market);
+  // Marks belong on a settled parlay loss only. Wins, voids, and early closes keep the plain pick lines.
+  const marks = bet.status === 'settled_loss' ? legMarks : undefined;
+  const { text: picks } = picksBlock(bet, market, marks);
 
   const embed: DiscordEmbed = {
     title: clip(`${outcome}${early ? ' (closed early)' : ''}`, 256),

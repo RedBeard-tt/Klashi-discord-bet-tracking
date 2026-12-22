@@ -246,6 +246,16 @@ paginating fully via `cursor`. Per settlement, in one transaction (for that user
 Settlements with no matching open bets are stored, logged, `matched_bets = 0`, not
 posted.
 
+The orchestrator then posts one Discord card per graded bet. On a `settled_loss`
+parlay (`comboLegs` length at least 2, or a `KXMVE` ticker) it reads
+`GET /markets/{ticker}` with that user's client and marks each existing pick line
+✅ when the picked side paid $1 and ❌ when it paid $0. The picked side's payout is
+integer micro-dollars: YES pays `yes_settlement_value_dollars`, NO pays
+`$1` minus that. A missing, unparseable, or in-between value leaves that line
+unmarked. The read is not stored. A failed read still posts the unmarked card.
+Win, void, and early-close cards keep the plain pick lines. `/bets` and the
+leaderboard keep their current one-line and W-L layouts.
+
 ### 5.4 Backfill (missed fills)
 
 On startup and on every WS reconnect (per user): `GET /portfolio/fills?min_ts=` that
