@@ -8,6 +8,7 @@ import type { NormalizedFill } from './kalshi/types.js';
 import { Classifier, parlayReadyToPost, parlayRetryDelayMs, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
 import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
+import { anyLegMark, isParlayLoss, marksForStoredLegs, type LegMark } from './parlayLegs.js';
 import { announceFeatureDeploy } from './releaseNote.js';
 import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
@@ -451,7 +452,8 @@ class App implements TrackerController {
     if (!this.db.claimResultPost(bet.order_id)) return;
     try {
       const market = await this.classifier.classifyMarket(bet.market_ticker);
-      const id = await this.poster.post(settlementEmbed(bet, market));
+      const marks = await this.parlayLossMarks(bet, market);
+      const id = await this.poster.post(settlementEmbed(bet, market, marks));
       if (id === null) {
         this.db.releaseResultPost(bet.order_id);
         log.error('settlement post was not accepted', { user: bet.user_name, orderId: bet.order_id });
@@ -461,6 +463,35 @@ class App implements TrackerController {
     } catch (err) {
       this.db.releaseResultPost(bet.order_id);
       throw err;
+    }
+  }
+
+  /**
+   * Fresh GET of the parlay ticker so a settled loss can mark each pick.
+   * A failed read is logged and the unmarked card still posts. The payload is
+   * not written back to the market cache.
+   */
+  private async parlayLossMarks(bet: BetRow, market: MarketInfo): Promise<Array<LegMark | null> | undefined> {
+    if (!isParlayLoss(bet, market)) return undefined;
+    const pipeline = this.manager.get(bet.user_name);
+    if (!pipeline) {
+      log.error(`${bet.user_name}: parlay leg results skipped, no live Kalshi client for ${bet.market_ticker}`, {
+        user: bet.user_name,
+        orderId: bet.order_id,
+      });
+      return undefined;
+    }
+    try {
+      const { market: fresh } = await pipeline.client.getMarket(bet.market_ticker);
+      const marks = marksForStoredLegs(market.comboLegs, fresh.mve_selected_legs);
+      return anyLegMark(marks) ? marks : undefined;
+    } catch (err) {
+      log.error(`${bet.user_name}: parlay leg results failed for ${bet.market_ticker}`, {
+        user: bet.user_name,
+        orderId: bet.order_id,
+        error: String(err),
+      });
+      return undefined;
     }
   }
 
