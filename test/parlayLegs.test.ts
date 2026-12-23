@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { anyLegMark, isParlayLoss, legMark, marksForStoredLegs, pickedSidePayoutMicro } from '../src/parlayLegs.js';
+import {
+  anyLegMark,
+  isParlayLoss,
+  legMark,
+  legsFromStored,
+  marksForStoredLegs,
+  pickedSidePayoutMicro,
+  tickersMissingSettlement,
+  withComponentSettlements,
+  yesSettlementDollarsFromComponent,
+} from '../src/parlayLegs.js';
 import type { ComboLeg, MarketInfo } from '../src/classify/index.js';
 import type { BetRow } from '../src/db/index.js';
 
@@ -124,5 +134,88 @@ describe('anyLegMark', () => {
     expect(anyLegMark(undefined)).toBe(false);
     expect(anyLegMark([null, null])).toBe(false);
     expect(anyLegMark(['hit', null])).toBe(true);
+  });
+});
+
+describe('yesSettlementDollarsFromComponent', () => {
+  it('prefers the dollar string and maps a yes/no result when that field is empty', () => {
+    expect(yesSettlementDollarsFromComponent({ settlement_value_dollars: '0.0000', result: 'yes' })).toBe('0.0000');
+    expect(yesSettlementDollarsFromComponent({ result: 'yes' })).toBe('1');
+    expect(yesSettlementDollarsFromComponent({ result: 'no' })).toBe('0');
+    expect(yesSettlementDollarsFromComponent({ result: '' })).toBeNull();
+    expect(yesSettlementDollarsFromComponent({ settlement_value_dollars: '0.40', result: 'scalar' })).toBe('0.40');
+  });
+});
+
+describe('tickersMissingSettlement', () => {
+  const stored: ComboLeg[] = [
+    { side: 'yes', text: 'A', marketTicker: 'KXLEG-A' },
+    { side: 'no', text: 'B', marketTicker: 'KXLEG-B' },
+  ];
+
+  it('lists stored tickers whose parlay leg has no settlement value', () => {
+    expect(
+      tickersMissingSettlement(stored, [
+        { market_ticker: 'KXLEG-A', side: 'yes' },
+        { market_ticker: 'KXLEG-B', side: 'no', yes_settlement_value_dollars: '1.00' },
+      ]),
+    ).toEqual(['KXLEG-A']);
+  });
+
+  it('lists nothing when every stored leg already has a value', () => {
+    expect(
+      tickersMissingSettlement(stored, [
+        { market_ticker: 'KXLEG-A', yes_settlement_value_dollars: '0' },
+        { market_ticker: 'KXLEG-B', yes_settlement_value_dollars: '1' },
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('withComponentSettlements', () => {
+  it('fills a live parlay payload that omitted yes_settlement_value_dollars', () => {
+    const filled = withComponentSettlements(
+      [
+        { market_ticker: 'KXLEG-A', side: 'yes' },
+        { market_ticker: 'KXLEG-B', side: 'no' },
+        { market_ticker: 'KXLEG-C', side: 'yes' },
+      ],
+      [
+        { ticker: 'KXLEG-A', settlement_value_dollars: '1.0000', result: 'yes' },
+        { ticker: 'KXLEG-B', settlement_value_dollars: '1.0000', result: 'yes' },
+        { ticker: 'KXLEG-C', result: '' },
+      ],
+    );
+    expect(filled.map((leg) => leg.yes_settlement_value_dollars)).toEqual(['1.0000', '1.0000', undefined]);
+    expect(
+      marksForStoredLegs(
+        [
+          { side: 'yes', text: 'A', marketTicker: 'KXLEG-A' },
+          { side: 'no', text: 'B', marketTicker: 'KXLEG-B' },
+          { side: 'yes', text: 'C', marketTicker: 'KXLEG-C' },
+        ],
+        filled,
+      ),
+    ).toEqual(['hit', 'miss', null]);
+  });
+
+  it('keeps a settlement value the parlay read already returned', () => {
+    expect(
+      withComponentSettlements(
+        [{ market_ticker: 'KXLEG-A', yes_settlement_value_dollars: '0' }],
+        [{ ticker: 'KXLEG-A', settlement_value_dollars: '1.0000', result: 'yes' }],
+      ),
+    ).toEqual([{ market_ticker: 'KXLEG-A', yes_settlement_value_dollars: '0' }]);
+  });
+});
+
+describe('legsFromStored', () => {
+  it('rebuilds tickers when the parlay payload has no legs', () => {
+    expect(
+      legsFromStored([
+        { side: 'yes', text: 'A', marketTicker: 'KXLEG-A' },
+        { side: 'no', text: 'B' },
+      ]),
+    ).toEqual([{ market_ticker: 'KXLEG-A', side: 'yes' }]);
   });
 });

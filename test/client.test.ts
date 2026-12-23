@@ -87,4 +87,19 @@ describe('KalshiClient', () => {
     await expect(client.getMarket('NOPE')).rejects.toThrow(KalshiApiError);
     expect(getCalls()).toBe(1);
   });
+
+  it('loads component markets by ticker in chunks', async () => {
+    const seen: string[] = [];
+    const { client } = makeClient((url) => {
+      seen.push(url.searchParams.get('tickers') ?? '');
+      const tickers = (url.searchParams.get('tickers') ?? '').split(',').filter(Boolean);
+      return json({ markets: tickers.map((ticker) => ({ ticker, event_ticker: 'E' })), cursor: '' });
+    });
+    const tickers = Array.from({ length: 21 }, (_, i) => `KXLEG-${i}`);
+    const markets = await client.getMarketsByTickers(tickers);
+    expect(markets.map((m) => m.ticker)).toEqual(tickers);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.split(',')).toHaveLength(20);
+    expect(seen[1]).toBe('KXLEG-20');
+  });
 });

@@ -250,11 +250,14 @@ The orchestrator then posts one Discord card per graded bet. On a `settled_loss`
 parlay (`comboLegs` length at least 2, or a `KXMVE` ticker) it reads
 `GET /markets/{ticker}` with that user's client and marks each existing pick line
 ✅ when the picked side paid $1 and ❌ when it paid $0. The picked side's payout is
-integer micro-dollars: YES pays `yes_settlement_value_dollars`, NO pays
-`$1` minus that. A missing, unparseable, or in-between value leaves that line
-unmarked. The read is not stored. A failed read still posts the unmarked card.
-Win, void, and early-close cards keep the plain pick lines. `/bets` and the
-leaderboard keep their current one-line and W-L layouts.
+integer micro-dollars: YES pays the leg's YES settlement, NO pays `$1` minus that.
+Live combo payloads currently omit `mve_selected_legs[].yes_settlement_value_dollars`
+even after the combo is finalized, so a missing value is filled from
+`GET /markets?tickers=` on those component markets (`settlement_value_dollars`, or
+`result` yes/no when that field is empty). A missing, unparseable, or in-between
+value leaves that line unmarked. The reads are not stored. A failed read still
+posts the unmarked card. Win, void, and early-close cards keep the plain pick
+lines. `/bets` and the leaderboard keep their current one-line and W-L layouts.
 
 ### 5.4 Backfill (missed fills)
 

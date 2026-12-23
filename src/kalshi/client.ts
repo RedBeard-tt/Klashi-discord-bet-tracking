@@ -7,12 +7,14 @@ import type {
   GetEventResponse,
   GetFillsResponse,
   GetMarketResponse,
+  GetMarketsResponse,
   GetSeriesListResponse,
   GetPositionsResponse,
   GetSeriesResponse,
   GetSettlementsResponse,
   MarketPosition,
   RestFill,
+  RestMarket,
   RestSettlement,
 } from './types.js';
 
@@ -157,6 +159,21 @@ export class KalshiClient {
 
   getMarket(ticker: string): Promise<GetMarketResponse> {
     return this.get(`/markets/${encodeURIComponent(ticker)}`);
+  }
+
+  /**
+   * Live GET /markets?tickers= for a handful of component legs. Chunked so a
+   * long parlay stays inside a normal query string. Read-only.
+   */
+  async getMarketsByTickers(tickers: string[]): Promise<RestMarket[]> {
+    const unique = [...new Set(tickers.map((ticker) => ticker.trim()).filter(Boolean))];
+    const out: RestMarket[] = [];
+    for (let i = 0; i < unique.length; i += 20) {
+      const chunk = unique.slice(i, i + 20);
+      const page = await this.get<GetMarketsResponse>('/markets', { tickers: chunk.join(',') });
+      out.push(...(page.markets ?? []));
+    }
+    return out;
   }
 
   getEvent(eventTicker: string): Promise<GetEventResponse> {
