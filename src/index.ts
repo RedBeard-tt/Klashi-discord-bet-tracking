@@ -8,7 +8,15 @@ import type { NormalizedFill } from './kalshi/types.js';
 import { Classifier, parlayReadyToPost, parlayRetryDelayMs, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
 import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
-import { anyLegMark, isParlayLoss, marksForStoredLegs, type LegMark } from './parlayLegs.js';
+import {
+  anyLegMark,
+  isParlayLoss,
+  legsFromStored,
+  marksForStoredLegs,
+  tickersMissingSettlement,
+  withComponentSettlements,
+  type LegMark,
+} from './parlayLegs.js';
 import { announceFeatureDeploy } from './releaseNote.js';
 import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
@@ -468,8 +476,9 @@ class App implements TrackerController {
 
   /**
    * Fresh GET of the parlay ticker so a settled loss can mark each pick.
-   * A failed read is logged and the unmarked card still posts. The payload is
-   * not written back to the market cache.
+   * Live combo payloads omit each leg's settlement value, so a missing value
+   * is filled from the component markets. A failed read is logged and the
+   * unmarked card still posts. Nothing is written back to the market cache.
    */
   private async parlayLossMarks(bet: BetRow, market: MarketInfo): Promise<Array<LegMark | null> | undefined> {
     if (!isParlayLoss(bet, market)) return undefined;
@@ -483,7 +492,21 @@ class App implements TrackerController {
     }
     try {
       const { market: fresh } = await pipeline.client.getMarket(bet.market_ticker);
-      const marks = marksForStoredLegs(market.comboLegs, fresh.mve_selected_legs);
+      let legs = fresh.mve_selected_legs?.length ? fresh.mve_selected_legs : legsFromStored(market.comboLegs);
+      const missing = tickersMissingSettlement(market.comboLegs, legs);
+      if (missing.length > 0) {
+        try {
+          const components = await pipeline.client.getMarketsByTickers(missing);
+          legs = withComponentSettlements(legs, components);
+        } catch (err) {
+          log.error(`${bet.user_name}: parlay leg component results failed for ${bet.market_ticker}`, {
+            user: bet.user_name,
+            orderId: bet.order_id,
+            error: String(err),
+          });
+        }
+      }
+      const marks = marksForStoredLegs(market.comboLegs, legs);
       return anyLegMark(marks) ? marks : undefined;
     } catch (err) {
       log.error(`${bet.user_name}: parlay leg results failed for ${bet.market_ticker}`, {

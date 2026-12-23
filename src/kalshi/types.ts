@@ -110,6 +110,9 @@ export interface RestMarket {
   no_sub_title?: string;
   rules_primary?: string;
   category?: string;
+  result?: string;
+  /** YES payout of this market, as a dollar string. Present after determination. */
+  settlement_value_dollars?: string | null;
   mve_collection_ticker?: string;
   mve_selected_legs?: MveSelectedLeg[];
   [k: string]: unknown;
@@ -117,6 +120,12 @@ export interface RestMarket {
 
 export interface GetMarketResponse {
   market: RestMarket;
+}
+
+/** Subset of GET /markets response we need. */
+export interface GetMarketsResponse {
+  markets: RestMarket[];
+  cursor?: string;
 }
 
 /** Subset of GET /events/{event_ticker} response we need. */
