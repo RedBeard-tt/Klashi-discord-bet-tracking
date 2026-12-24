@@ -324,7 +324,7 @@ describe('settlementEmbed', () => {
     expect(e.description!.split('\n').length).toBeGreaterThanOrEqual(3);
   });
 
-  it('marks each parlay pick on a settled loss and leaves a missing value unmarked', () => {
+  it('marks each parlay pick on a settled loss and shows a dash for a missing value', () => {
     const mve: MarketInfo = {
       marketTicker: 'KXMVE-LOSS',
       sport: 'Other Sports',
@@ -350,10 +350,57 @@ describe('settlementEmbed', () => {
     ).embeds![0]!;
     const lines = e.description!.split('\n');
     expect(e.title).toBe('Travis lost -$12.40');
-    expect(lines[0]).toBe('✅ 🟢 **YES** · Mahomes 2+ passing touchdowns');
-    expect(lines[1]).toBe('❌ 🟢 **YES** · Chiefs moneyline');
-    expect(lines[2]).toBe('🔴 **NO** · Over 47.5');
+    expect(lines[0]).toBe('[\u2713] 🟢 **YES** · Mahomes 2+ passing touchdowns');
+    expect(lines[1]).toBe('[x] 🟢 **YES** · Chiefs moneyline');
+    expect(lines[2]).toBe('[-] 🔴 **NO** · Over 47.5');
     expect(e.description).not.toContain('Missed');
+  });
+
+  const lostParlay = (legs: { side: 'yes' | 'no'; text: string }[]): [BetRow, MarketInfo] => [
+    bet({ market_ticker: 'KXMVE-LOSS', status: 'settled_loss', open_qty_cc: 0, realized_pnl_micro: -5_000_000 }),
+    {
+      marketTicker: 'KXMVE-LOSS',
+      sport: 'Other Sports',
+      isSport: true,
+      source: 'fallback',
+      comboLegs: legs.map((leg, i) => ({ ...leg, marketTicker: `KXLEG-${i}` })),
+    },
+  ];
+
+  it('uses the uploaded images when given', () => {
+    const [row, mve] = lostParlay([
+      { side: 'yes', text: 'Leg A' },
+      { side: 'yes', text: 'Leg B' },
+      { side: 'no', text: 'Leg C' },
+    ]);
+    const icons = { hit: '<:leg_hit:1>', miss: '<:leg_miss:2>', open: '<:leg_open:3>' };
+    const e = settlementEmbed(row, mve, ['hit', 'miss', null], icons).embeds![0]!;
+    expect(e.description!.split('\n')).toEqual([
+      '<:leg_hit:1> 🟢 **YES** · Leg A',
+      '<:leg_miss:2> 🟢 **YES** · Leg B',
+      '<:leg_open:3> 🔴 **NO** · Leg C',
+    ]);
+  });
+
+  it('leaves a loss with no readable leg results plain', () => {
+    const [row, mve] = lostParlay([
+      { side: 'yes', text: 'Leg A' },
+      { side: 'no', text: 'Leg B' },
+    ]);
+    const e = settlementEmbed(row, mve, undefined).embeds![0]!;
+    expect(e.description).toBe('🟢 **YES** · Leg A\n🔴 **NO** · Leg B');
+  });
+
+  it('never cuts an image tag in half on a long parlay', () => {
+    const [row, mve] = lostParlay(Array.from({ length: 60 }, () => ({ side: 'yes' as const, text: 'x'.repeat(100) })));
+    const id = '1234567890123456789';
+    const icons = { hit: `<:leg_hit:${id}>`, miss: `<:leg_miss:${id}>`, open: `<:leg_open:${id}>` };
+    const e = settlementEmbed(row, mve, ['miss', ...Array(59).fill('hit')], icons).embeds![0]!;
+    const lines = e.description!.split('\n');
+    expect(e.description!.length).toBeLessThanOrEqual(4096);
+    expect(lines.length).toBeGreaterThan(10);
+    expect(lines.at(-1)).toMatch(/^\u2026and \d+ more$/);
+    for (const line of lines.slice(0, -1)) expect(line).toMatch(/^<:leg_(hit|miss):\d{19}> 🟢 \*\*YES\*\* · x{100}$/);
   });
 
   it('does not mark parlay picks on a win or an early close', () => {
