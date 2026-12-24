@@ -5,6 +5,7 @@
 import { loadConfig } from '../src/config.js';
 import { DiscordPoster } from '../src/discord/poster.js';
 import { leaderboardEmbed, newBetEmbed, settlementEmbed } from '../src/discord/embeds.js';
+import { loadLegIcons } from '../src/discord/legIcons.js';
 import type { BetRow } from '../src/db/index.js';
 import type { MarketInfo } from '../src/classify/index.js';
 
@@ -51,6 +52,16 @@ await poster.post(
   settlementEmbed(
     { ...comboBet, status: 'settled_win', open_qty_cc: 0, realized_pnl_micro: 31_520_100 + 290_100 },
     comboMarket,
+  ),
+);
+
+console.log('Posting preview: lost parlay (hit, miss, no result)...');
+await poster.post(
+  settlementEmbed(
+    { ...comboBet, status: 'settled_loss', open_qty_cc: 0, realized_pnl_micro: -4_709_900 },
+    comboMarket,
+    ['hit', 'miss', null],
+    await loadLegIcons({ botToken: cfg.discordBotToken, apiBase: cfg.discordApiBase }),
   ),
 );
 

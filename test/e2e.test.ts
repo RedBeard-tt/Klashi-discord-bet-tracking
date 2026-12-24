@@ -2,7 +2,7 @@
  * End-to-end verification: boots the real compiled app (dist/index.js) as a child
  * process against local mock Kalshi REST + WS servers and a mock Discord API.
  * Proves: startup backfill -> post, live WS fill -> post under 2s, settlement ->
- * WIN post + debounced leaderboard. Run `npm run build` first (npm test does not
+ * WIN post + debounced leaderboard, lost parlay -> one bracket per leg. Run `npm run build` first (npm test does not
  * depend on dist; this file skips itself if dist is missing).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -36,6 +36,7 @@ describe.skipIf(!distExists)('end-to-end (mocked Kalshi + Discord)', () => {
   let tmpDir: string;
 
   const discordPosts: DiscordPost[] = [];
+  const uploadedEmojis: string[] = [];
   const restFills: any[] = [];
   const restSettlements: any[] = [];
   let discordWaiters: Array<() => void> = [];
@@ -82,8 +83,21 @@ describe.skipIf(!distExists)('end-to-end (mocked Kalshi + Discord)', () => {
       if (p === '/trade-api/v2/portfolio/fills') return json({ fills: restFills, cursor: '' });
       if (p === '/trade-api/v2/portfolio/settlements') return json({ settlements: restSettlements, cursor: '' });
       if (p === '/trade-api/v2/portfolio/positions') return json({ market_positions: [], event_positions: [], cursor: '' });
+      if (p === '/trade-api/v2/markets') {
+        const results: Record<string, string> = { 'LEG-A': 'yes', 'LEG-B': 'no', 'LEG-C': '' };
+        const tickers = url.searchParams.get('tickers')!.split(',');
+        return json({ markets: tickers.map((ticker) => ({ ticker, result: results[ticker] })), cursor: '' });
+      }
       if (p.startsWith('/trade-api/v2/markets/')) {
         const ticker = decodeURIComponent(p.split('/').pop()!);
+        if (ticker === 'KXMVE-E2E') {
+          const legs = ['LEG-A', 'LEG-B', 'LEG-C'].map((leg) => ({
+            event_ticker: 'KXNFLGAME-26SEP08',
+            market_ticker: leg,
+            side: 'yes',
+          }));
+          return json({ market: { ticker, event_ticker: 'KXMVE', title: 'Combo', mve_selected_legs: legs } });
+        }
         return json({ market: { ticker, event_ticker: 'KXNFLGAME-26SEP08', title: `Market ${ticker}` } });
       }
       if (p.startsWith('/trade-api/v2/events/')) {
@@ -105,8 +119,16 @@ describe.skipIf(!distExists)('end-to-end (mocked Kalshi + Discord)', () => {
       req.on('data', (c) => (raw += c));
       req.on('end', () => {
         expect(req.headers.authorization).toBe('Bot e2e-bot-token');
-        discordPosts.push({ body: JSON.parse(raw || '{}'), at: Date.now() });
         res.setHeader('content-type', 'application/json');
+        // The bot's own emoji calls are not channel posts.
+        if (req.url === '/api/v10/applications/@me') return res.end(JSON.stringify({ id: '42' }));
+        if (req.url === '/api/v10/applications/42/emojis') {
+          if (req.method === 'GET') return res.end(JSON.stringify({ items: [] }));
+          const { name } = JSON.parse(raw);
+          uploadedEmojis.push(name);
+          return res.end(JSON.stringify({ id: String(uploadedEmojis.length), name }));
+        }
+        discordPosts.push({ body: JSON.parse(raw || '{}'), at: Date.now() });
         res.end(JSON.stringify({ id: `msg-${discordPosts.length}` }));
         notifyDiscord();
       });
@@ -255,5 +277,51 @@ describe.skipIf(!distExists)('end-to-end (mocked Kalshi + Discord)', () => {
     const fields = lb[0]!.body.embeds[0].fields;
     // multi-user leaderboard groups by user; legacy env => default user "Player 1"
     expect(fields.find((f: any) => f.name.includes('Player 1')).value).toContain('1W');
+  }, 25_000);
+
+  it('marks each leg of a lost parlay', async () => {
+    const now = Date.now();
+    wsSocket!.send(
+      JSON.stringify({
+        type: 'fill',
+        sid: 1,
+        msg: {
+          trade_id: 'parlay-1',
+          order_id: 'order-parlay',
+          market_ticker: 'KXMVE-E2E',
+          is_taker: true,
+          side: 'yes',
+          yes_price_dollars: '0.10',
+          count_fp: '10.00',
+          fee_cost: '0.01',
+          action: 'buy',
+          ts: Math.floor(now / 1000),
+          ts_ms: now,
+          post_position_fp: '10.00',
+          purchased_side: 'yes',
+        },
+      }),
+    );
+    await waitForDiscordPosts(5, 10_000);
+
+    restSettlements.push({
+      ticker: 'KXMVE-E2E',
+      event_ticker: 'KXMVE',
+      market_result: 'no',
+      yes_count_fp: '10.00',
+      yes_total_cost_dollars: '1.00',
+      no_count_fp: '0.00',
+      no_total_cost_dollars: '0.00',
+      revenue: 0,
+      settled_time: new Date().toISOString(),
+      fee_cost: '0.00',
+    });
+    await waitForDiscordPosts(6, 10_000);
+
+    const loss = discordPosts.find((p) => p.body.embeds?.[0]?.title?.includes('lost'));
+    expect(loss, 'expected a loss post').toBeTruthy();
+    const marks = loss!.body.embeds[0].description.split('\n').map((line: string) => line.split(' ')[0]);
+    expect(marks).toEqual(['<:leg_hit:1>', '<:leg_miss:2>', '<:leg_open:3>']);
+    expect(uploadedEmojis).toEqual(['leg_hit', 'leg_miss', 'leg_open']);
   }, 25_000);
 });
