@@ -116,6 +116,14 @@ describe('loadLegIcons', () => {
     expect(await load(fetchImpl)).toEqual(TEXT_LEG_ICONS);
   });
 
+  it('keeps a token with a line break in it out of the log', async () => {
+    // Real fetch: it rejects the header before connecting and quotes the value in its error.
+    const icons = await loadLegIcons({ botToken: 'first-half\nsecond-half', apiBase: 'http://127.0.0.1:1' });
+    expect(icons).toEqual(TEXT_LEG_ICONS);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).not.toMatch(/first-half|second-half/);
+  });
+
   it('gives up when Discord hangs', async () => {
     const fetchImpl = ((_url: unknown, init?: RequestInit) =>
       new Promise((_resolve, reject) => {

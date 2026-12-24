@@ -12,8 +12,8 @@ export interface LegIcons {
 export const TEXT_LEG_ICONS: LegIcons = { hit: '[\u2713]', miss: '[x]', open: '[-]' };
 
 /**
- * Skip the emoji calls while Discord has the bot paused. Calling during a ban
- * extends it. The next boot tries again.
+ * Skip the emoji calls while posting is off, or while Discord has the bot paused.
+ * Calling during a ban extends it. The next boot tries again.
  */
 export function shouldLoadLegIcons(postingEnabled: boolean, pausedUntilMs: number, nowMs: number): boolean {
   return postingEnabled && !(pausedUntilMs > nowMs);
@@ -64,7 +64,9 @@ export async function loadLegIcons(opts: {
     const open = await tag('leg_open');
     return { hit, miss, open };
   } catch (err) {
-    log.warn(`parlay leg images unavailable, cards use text brackets: ${String(err)}`);
+    // fetch quotes a malformed Authorization header in its error, token included.
+    const reason = String(err).replaceAll(opts.botToken, '[token]');
+    log.warn(`parlay leg images unavailable, cards use text brackets: ${reason}`);
     return TEXT_LEG_ICONS;
   }
 }
