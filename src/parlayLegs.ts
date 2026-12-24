@@ -24,7 +24,7 @@ export function pickedSidePayoutMicro(side: 'yes' | 'no', yesSettlementValueDoll
 
 /**
  * Hit when the picked side paid exactly $1, miss when it paid exactly $0.
- * A void, a partial, or an unreadable value stays unmarked.
+ * A void, a partial, or an unreadable value is null, which the card shows as `[-]`.
  */
 export function legMark(side: 'yes' | 'no', yesSettlementValueDollars: unknown): LegMark | null {
   const payout = pickedSidePayoutMicro(side, yesSettlementValueDollars);

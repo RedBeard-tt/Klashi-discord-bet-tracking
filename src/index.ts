@@ -8,6 +8,7 @@ import type { NormalizedFill } from './kalshi/types.js';
 import { Classifier, parlayReadyToPost, parlayRetryDelayMs, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
 import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
+import { loadLegIcons, shouldLoadLegIcons, TEXT_LEG_ICONS, type LegIcons } from './discord/legIcons.js';
 import {
   anyLegMark,
   isParlayLoss,
@@ -187,6 +188,8 @@ class App implements TrackerController {
   /** How many times a parlay post has already waited for legs. */
   private readonly parlayAttempts = new Map<string, number>();
   private readonly backfilledOrders = new Set<string>();
+  /** Marks for the legs of a lost parlay. Text until the images load at startup. */
+  private legIcons: LegIcons = TEXT_LEG_ICONS;
   /** Accounts whose Kalshi key was rejected. They are not started, so one bad key cannot take the process down. */
   private readonly rejectedUsers = new Map<string, 'env' | 'registered'>();
 
@@ -270,6 +273,14 @@ class App implements TrackerController {
       setMeta: (key, value) => this.db.setMeta(key, value),
       post: (message) => this.poster.post(message),
     });
+
+    // Before any Kalshi pipeline, so the first loss card already has the images.
+    const pausedUntilMs = Number(this.db.getMeta('discord_paused_until_ms') ?? 0);
+    if (shouldLoadLegIcons(this.cfg.discordPostingEnabled, pausedUntilMs, Date.now())) {
+      this.legIcons = await loadLegIcons({ botToken: this.cfg.discordBotToken, apiBase: this.cfg.discordApiBase });
+    } else {
+      log.info('parlay leg images skipped: discord posting is off or paused', { pausedUntilMs });
+    }
 
     // Discord gateway first so slash commands work even while Kalshi backfill posts.
     if (this.bot) await this.bot.start();
@@ -461,7 +472,7 @@ class App implements TrackerController {
     try {
       const market = await this.classifier.classifyMarket(bet.market_ticker);
       const marks = await this.parlayLossMarks(bet, market);
-      const id = await this.poster.post(settlementEmbed(bet, market, marks));
+      const id = await this.poster.post(settlementEmbed(bet, market, marks, this.legIcons));
       if (id === null) {
         this.db.releaseResultPost(bet.order_id);
         log.error('settlement post was not accepted', { user: bet.user_name, orderId: bet.order_id });
