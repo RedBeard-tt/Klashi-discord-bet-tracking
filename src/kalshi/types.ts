@@ -96,7 +96,11 @@ export interface MveSelectedLeg {
   event_ticker?: string;
   market_ticker?: string;
   side?: string;
-  /** Present after the combo is determined. YES payout of this leg, as a dollar string. */
+  /**
+   * YES payout of this leg, as a dollar string.
+   * @unrecorded Kalshi documents it, but 0 of 7,238 legs on settled combos had it (2026-12-24).
+   * Read the leg's own market instead: see tickersMissingSettlement in src/parlayLegs.ts.
+   */
   yes_settlement_value_dollars?: string | null;
 }
 
@@ -105,17 +109,14 @@ export interface RestMarket {
   ticker: string;
   event_ticker: string;
   title?: string;
-  subtitle?: string;
   yes_sub_title?: string;
   no_sub_title?: string;
   rules_primary?: string;
-  category?: string;
   result?: string;
   /** YES payout of this market, as a dollar string. Present after determination. */
   settlement_value_dollars?: string | null;
   mve_collection_ticker?: string;
   mve_selected_legs?: MveSelectedLeg[];
-  [k: string]: unknown;
 }
 
 export interface GetMarketResponse {
@@ -136,7 +137,6 @@ export interface RestEvent {
   sub_title?: string;
   category?: string;
   product_metadata?: { competition?: string; competition_scope?: string } | null;
-  [k: string]: unknown;
 }
 
 export interface GetEventResponse {
@@ -151,7 +151,6 @@ export interface RestSeries {
   title: string;
   category: string;
   tags: string[] | null;
-  [k: string]: unknown;
 }
 
 export interface GetSeriesResponse {

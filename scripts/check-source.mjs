@@ -3,6 +3,7 @@
  * instead. Run by `npm run check`. Add a rule here when a mistake has happened twice
  * and no type or design change can rule it out.
  */
+import { readdirSync, readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import ts from 'typescript';
 
@@ -52,7 +53,30 @@ function noIgnoredAsyncCallback(node) {
   if (expected && own && mayBeVoid(expected.getReturnType()) && isPromise(own.getReturnType())) report(node, `The caller ignores the promise this callback returns. ${USE_BACKGROUND}`);
 }
 
-const RULES = [onlyClientsFetch, perUserLogsNameTheUser, noLoosePromise, noIgnoredAsyncCallback];
+/**
+ * Kalshi's docs list fields the live API leaves out, so a type copied from them compiles
+ * and then reads undefined. Every field declared here was seen in a recorded payload, or
+ * says it was not, so whoever reads it handles the gap.
+ */
+const recordings = new URL('../test/fixtures/kalshi/', import.meta.url);
+const bodies = readdirSync(recordings).flatMap((name) => Object.values(JSON.parse(readFileSync(new URL(name, recordings), 'utf8'))));
+const RECORDED = {
+  RestMarket: bodies.map((b) => b.market),
+  RestEvent: bodies.map((b) => b.event),
+  RestSeries: bodies.map((b) => b.series),
+  MveSelectedLeg: bodies.flatMap((b) => b.market?.mve_selected_legs ?? []),
+};
+function kalshiFieldsWereRecorded(node, path) {
+  if (path !== 'src/kalshi/types.ts' || !ts.isInterfaceDeclaration(node) || !(node.name.text in RECORDED)) return;
+  const samples = RECORDED[node.name.text];
+  for (const field of node.members.filter(ts.isPropertySignature)) {
+    const name = field.name.getText();
+    if (samples.some((sample) => sample?.[name] != null) || ts.getJSDocTags(field).some((tag) => tag.tagName.text === 'unrecorded')) continue;
+    report(field, `No recorded Kalshi payload has ${node.name.text}.${name}. Record one that does (npm run record:market), or tag it "@unrecorded <when it is missing>" and handle that.`);
+  }
+}
+
+const RULES = [kalshiFieldsWereRecorded, onlyClientsFetch, perUserLogsNameTheUser, noLoosePromise, noIgnoredAsyncCallback];
 
 for (const file of program.getSourceFiles()) {
   const path = relative(root, file.fileName).replaceAll('\\', '/');

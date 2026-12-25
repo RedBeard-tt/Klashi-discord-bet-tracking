@@ -1,0 +1,393 @@
+{
+ "/markets/KXMVECROSSCATEGORY-S2026TNN73PYVGLYTJXMN-KJIHXCKJ6": {
+  "market": {
+   "allowed_leg_misses": 0,
+   "can_close_early": true,
+   "close_time": "2026-12-25T00:21:08Z",
+   "created_time": "2026-12-25T00:14:41.539669Z",
+   "custom_strike": {
+    "Associated Events": "KXNCAAFGAME-26DEC24SDSUUNLV,KXNCAAFTOTAL-26DEC24SDSUUNLV,KXXRP15M-26DEC241915",
+    "Associated Market Sides": "yes,no,yes",
+    "Associated Markets": "KXNCAAFGAME-26DEC24SDSUUNLV-SDSU,KXNCAAFTOTAL-26DEC24SDSUUNLV-53,KXXRP15M-26DEC241915-15",
+    "Multivariate Event Ticker": "KXMVECROSSCATEGORY-S2026TNN73PYVGLYTJXMN"
+   },
+   "event_ticker": "KXMVECROSSCATEGORY-S2026TNN73PYVGLYTJXMN",
+   "exchange_index": 1,
+   "expected_expiration_time": "2026-12-25T06:00:00Z",
+   "expiration_value": "",
+   "is_provisional": true,
+   "last_price_dollars": "0.0000",
+   "latest_expiration_time": "2026-12-27T00:00:00Z",
+   "market_type": "binary",
+   "mve_collection_ticker": "KXMVECROSSCATEGORY-R",
+   "mve_selected_legs": [
+    {
+     "event_ticker": "KXNCAAFGAME-26DEC24SDSUUNLV",
+     "market_ticker": "KXNCAAFGAME-26DEC24SDSUUNLV-SDSU",
+     "side": "yes"
+    },
+    {
+     "event_ticker": "KXNCAAFTOTAL-26DEC24SDSUUNLV",
+     "market_ticker": "KXNCAAFTOTAL-26DEC24SDSUUNLV-53",
+     "side": "no"
+    },
+    {
+     "event_ticker": "KXXRP15M-26DEC241915",
+     "market_ticker": "KXXRP15M-26DEC241915-15",
+     "side": "yes"
+    }
+   ],
+   "no_ask_dollars": "1.0000",
+   "no_bid_dollars": "1.0000",
+   "no_sub_title": "yes San Diego St.,no Over 52.5 points,yes Target Price: $0.8113",
+   "notional_value_dollars": "1.0000",
+   "open_interest_fp": "0.00",
+   "open_time": "2026-12-25T00:14:41Z",
+   "previous_price_dollars": "0.0000",
+   "previous_yes_ask_dollars": "0.0000",
+   "previous_yes_bid_dollars": "0.0000",
+   "price_level_structure": "center_deci_edge_centi_cent",
+   "price_ranges": [
+    {
+     "end": "0.0100",
+     "start": "0.0000",
+     "step": "0.0001"
+    },
+    {
+     "end": "0.9900",
+     "start": "0.0100",
+     "step": "0.0010"
+    },
+    {
+     "end": "1.0000",
+     "start": "0.9900",
+     "step": "0.0001"
+    }
+   ],
+   "result": "no",
+   "rules_primary": "",
+   "rules_secondary": "Kalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the Governing League. All trademarks, logos, and brand names are the property of their respective owners.",
+   "settlement_bounds_type": "default",
+   "settlement_timer_seconds": 5,
+   "settlement_ts": "2026-12-25T00:21:08.511523Z",
+   "settlement_value_dollars": "0.0000",
+   "status": "finalized",
+   "strike_type": "custom",
+   "ticker": "KXMVECROSSCATEGORY-S2026TNN73PYVGLYTJXMN-KJIHXCKJ6",
+   "title": "yes San Diego St.,no Over 52.5 points,yes Target Price: $0.8113",
+   "updated_time": "2026-12-25T00:21:08.598186Z",
+   "volume_24h_fp": "0.00",
+   "volume_fp": "0.00",
+   "yes_ask_dollars": "0.0000",
+   "yes_ask_size_fp": "0.00",
+   "yes_bid_dollars": "0.0000",
+   "yes_bid_size_fp": "0.00",
+   "yes_sub_title": "yes San Diego St.,no Over 52.5 points,yes Target Price: $0.8113"
+  }
+ },
+ "/events/KXMVECROSSCATEGORY-S2026TNN73PYVGLYTJXMN": {
+  "event": {
+   "category": "Exotics",
+   "collateral_return_type": "",
+   "event_ticker": "KXMVECROSSCATEGORY-S2026TNN73PYVGLYTJXMN",
+   "exchange_index": 1,
+   "last_updated_ts": "2026-12-25T00:14:41.552137Z",
+   "mutually_exclusive": false,
+   "series_ticker": "KXMVECROSSCATEGORY",
+   "settlement_sources": [
+    {
+     "name": "ESPN",
+     "url": "https://www.espn.com"
+    },
+    {
+     "name": "Kalshi using information originating from the NCAA",
+     "url": "https://www.ncaa.com/sports/football/fbs"
+    },
+    {
+     "name": "CF Benchmarks",
+     "url": "https://www.cfbenchmarks.com/"
+    }
+   ],
+   "sub_title": "MVE",
+   "title": "San Diego St. vs UNLV"
+  }
+ },
+ "/series/KXMVECROSSCATEGORY": {
+  "series": {
+   "additional_prohibitions": [
+    "Persons who are employed by any of the Source Agencies are not permitted to trade on the Contract.",
+    "Persons who hold any material, non-public information on the Underlying are not permitted to trade on the Contract."
+   ],
+   "categories": [
+    "Exotics"
+   ],
+   "category": "Exotics",
+   "contract_terms_url": "https://assets.kalshi.com/contract_terms/FOOTBALLSTATS.pdf",
+   "contract_url": "https://assets.kalshi.com/regulatory/product-certifications/FOOTBALLSTATS.pdf",
+   "exchange_index": 1,
+   "fee_multiplier": 1,
+   "fee_type": "quadratic_with_combo_maker_fees",
+   "frequency": "custom",
+   "last_updated_ts": "2026-10-29T22:30:10.545695Z",
+   "settlement_sources": [
+    {
+     "name": "the league governing the game",
+     "url": "https://www.ncaa.com/sports/football/fbs"
+    },
+    {
+     "name": "the league governing the game",
+     "url": "https://www.nfl.com/"
+    }
+   ],
+   "tags": null,
+   "ticker": "KXMVECROSSCATEGORY",
+   "title": "MVE Cross Category"
+  }
+ },
+ "/markets/KXNCAAFGAME-26DEC24SDSUUNLV-SDSU": {
+  "market": {
+   "can_close_early": true,
+   "close_time": "2026-12-27T00:00:00Z",
+   "created_time": "2026-12-07T03:00:55.292363Z",
+   "custom_strike": {
+    "football_team": "a73077eb-4cf1-4550-8e20-15a8747da266"
+   },
+   "early_close_condition": "This market will close and expire after a winner is declared.",
+   "event_ticker": "KXNCAAFGAME-26DEC24SDSUUNLV",
+   "exchange_index": 0,
+   "expected_expiration_time": "2026-12-25T03:00:00Z",
+   "expiration_value": "",
+   "last_price_dollars": "0.2800",
+   "latest_expiration_time": "2026-12-27T00:00:00Z",
+   "market_type": "binary",
+   "no_ask_dollars": "0.7300",
+   "no_bid_dollars": "0.7200",
+   "no_sub_title": "San Diego St.",
+   "notional_value_dollars": "1.0000",
+   "occurrence_datetime": "2026-12-25T03:00:00Z",
+   "open_interest_fp": "1285601.66",
+   "open_time": "2026-12-07T03:01:00Z",
+   "previous_price_dollars": "0.4100",
+   "previous_yes_ask_dollars": "0.4100",
+   "previous_yes_bid_dollars": "0.4000",
+   "price_level_structure": "linear_cent",
+   "price_ranges": [
+    {
+     "end": "1.0000",
+     "start": "0.0000",
+     "step": "0.0100"
+    }
+   ],
+   "result": "",
+   "rules_primary": "If San Diego St. wins the San Diego St. vs UNLV college football game originally scheduled for Dec 24, 2026, then the market resolves to Yes.",
+   "rules_secondary": "If the game is postponed but begins within 48 hours of its originally scheduled start time, the market will remain open and resolve based on the official final result. If the game is cancelled or not started within 48 hours of its originally scheduled start, the market will resolve to a fair price.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the NCAA. All trademarks, logos, and brand names are the property of their respective owners.",
+   "settlement_bounds_type": "default",
+   "settlement_timer_seconds": 90,
+   "status": "active",
+   "strike_type": "structured",
+   "ticker": "KXNCAAFGAME-26DEC24SDSUUNLV-SDSU",
+   "title": "San Diego St. wins",
+   "updated_time": "2026-12-07T03:01:48.972069Z",
+   "volume_24h_fp": "1317086.78",
+   "volume_fp": "1554538.31",
+   "yes_ask_dollars": "0.2800",
+   "yes_ask_size_fp": "222211.80",
+   "yes_bid_dollars": "0.2700",
+   "yes_bid_size_fp": "17316.67",
+   "yes_sub_title": "San Diego St."
+  }
+ },
+ "/events/KXNCAAFGAME-26DEC24SDSUUNLV": {
+  "event": {
+   "category": "Sports",
+   "collateral_return_type": "MECNET",
+   "event_ticker": "KXNCAAFGAME-26DEC24SDSUUNLV",
+   "exchange_index": 0,
+   "last_updated_ts": "2026-12-07T03:01:48.967631Z",
+   "mutually_exclusive": true,
+   "product_metadata": {
+    "competition": "NCAA Football",
+    "competition_scope": "Game"
+   },
+   "series_ticker": "KXNCAAFGAME",
+   "settlement_sources": [
+    {
+     "name": "ESPN",
+     "url": "https://www.espn.com"
+    },
+    {
+     "name": "Kalshi using information originating from the NCAA",
+     "url": "https://www.ncaa.com/sports/football/fbs"
+    }
+   ],
+   "sub_title": "SDSU vs UNLV (Dec 24)",
+   "title": "San Diego St. vs UNLV"
+  }
+ },
+ "/markets/KXNCAAFTOTAL-26DEC24SDSUUNLV-53": {
+  "market": {
+   "can_close_early": true,
+   "close_time": "2026-12-27T00:00:00Z",
+   "created_time": "2026-12-18T02:01:29.141199Z",
+   "early_close_condition": "This market will close and expire after a winner is declared.",
+   "event_ticker": "KXNCAAFTOTAL-26DEC24SDSUUNLV",
+   "exchange_index": 0,
+   "expected_expiration_time": "2026-12-25T03:00:00Z",
+   "expiration_value": "",
+   "floor_strike": 52.5,
+   "last_price_dollars": "0.6800",
+   "latest_expiration_time": "2026-12-27T00:00:00Z",
+   "market_type": "binary",
+   "no_ask_dollars": "0.3300",
+   "no_bid_dollars": "0.3200",
+   "no_sub_title": "Over 52.5 points",
+   "notional_value_dollars": "1.0000",
+   "occurrence_datetime": "2026-12-25T03:00:00Z",
+   "open_interest_fp": "48656.26",
+   "open_time": "2026-12-18T02:05:00Z",
+   "previous_price_dollars": "0.0000",
+   "previous_yes_ask_dollars": "0.4600",
+   "previous_yes_bid_dollars": "0.4500",
+   "price_level_structure": "linear_cent",
+   "price_ranges": [
+    {
+     "end": "1.0000",
+     "start": "0.0000",
+     "step": "0.0100"
+    }
+   ],
+   "result": "",
+   "rules_primary": "If the teams collectively score more than 52.5 points in the San Diego St. vs UNLV college football game originally scheduled for Dec 24, 2026, then the market resolves to Yes.",
+   "rules_secondary": "If the game is postponed but begins within 48 hours of its originally scheduled start time, the market will remain open and resolve based on the official final result. If the game is not started within 48 hours, the market will resolve to a fair price.\n\nKalshi is not affiliated, associated, authorized, endorsed by, or in any way officially connected with the NCAA. All trademarks, logos, and brand names are the property of their respective owners.",
+   "settlement_bounds_type": "default",
+   "settlement_timer_seconds": 180,
+   "status": "active",
+   "strike_type": "greater",
+   "ticker": "KXNCAAFTOTAL-26DEC24SDSUUNLV-53",
+   "title": "Full Game: Over 52.5 points scored",
+   "updated_time": "2026-12-18T02:05:00.804669Z",
+   "volume_24h_fp": "61899.87",
+   "volume_fp": "69875.20",
+   "yes_ask_dollars": "0.6800",
+   "yes_ask_size_fp": "1831.50",
+   "yes_bid_dollars": "0.6700",
+   "yes_bid_size_fp": "4595.84",
+   "yes_sub_title": "Over 52.5 points"
+  }
+ },
+ "/events/KXNCAAFTOTAL-26DEC24SDSUUNLV": {
+  "event": {
+   "category": "Sports",
+   "collateral_return_type": "",
+   "event_ticker": "KXNCAAFTOTAL-26DEC24SDSUUNLV",
+   "exchange_index": 0,
+   "last_updated_ts": "2026-12-18T02:02:30.450095Z",
+   "mutually_exclusive": false,
+   "product_metadata": {
+    "competition": "NCAA Football",
+    "competition_scope": "Point Total"
+   },
+   "series_ticker": "KXNCAAFTOTAL",
+   "settlement_sources": [
+    {
+     "name": "ESPN",
+     "url": "https://www.espn.com"
+    },
+    {
+     "name": "Kalshi using information originating from the NCAA",
+     "url": "https://www.ncaa.com/sports/football/fbs"
+    }
+   ],
+   "sub_title": "SDSU vs UNLV (Dec 24)",
+   "title": "San Diego St. vs UNLV: Total Points"
+  }
+ },
+ "/markets/KXXRP15M-26DEC241915-15": {
+  "market": {
+   "can_close_early": true,
+   "close_time": "2026-12-25T00:15:00Z",
+   "created_time": "2026-12-23T21:02:58.6808Z",
+   "custom_strike": {
+    "round_digits": "4"
+   },
+   "event_ticker": "KXXRP15M-26DEC241915",
+   "exchange_index": 2,
+   "expected_expiration_time": "2026-12-25T00:20:00Z",
+   "expiration_value": "0.8092",
+   "floor_strike": 0.8113,
+   "last_price_dollars": "0.0010",
+   "latest_expiration_time": "2027-01-01T00:15:00Z",
+   "market_type": "binary",
+   "no_ask_dollars": "1.0000",
+   "no_bid_dollars": "0.0000",
+   "no_sub_title": "Target price: TBD",
+   "notional_value_dollars": "1.0000",
+   "occurrence_datetime": "2026-12-25T00:20:00Z",
+   "open_interest_fp": "72313.10",
+   "open_time": "2026-12-25T00:00:00Z",
+   "previous_price_dollars": "0.0000",
+   "previous_yes_ask_dollars": "0.0000",
+   "previous_yes_bid_dollars": "0.0000",
+   "price_level_structure": "tapered_deci_cent",
+   "price_ranges": [
+    {
+     "end": "0.1000",
+     "start": "0.0000",
+     "step": "0.0010"
+    },
+    {
+     "end": "0.9000",
+     "start": "0.1000",
+     "step": "0.0100"
+    },
+    {
+     "end": "1.0000",
+     "start": "0.9000",
+     "step": "0.0010"
+    }
+   ],
+   "result": "no",
+   "rules_primary": "If the simple average of the sixty seconds of CF Benchmarks' XRPUSDRTI before 7:15 PM EST on Dec 24, 2026 is at least the simple average of the sixty seconds of CF Benchmarks' XRPUSDRTI before 7:00 PM EST on December 24, 2026, then the market resolves to Yes.",
+   "rules_secondary": "Not all cryptocurrency price data is the same. While checking a source like Google or Coinbase may help guide your decision, the price used to determine this market is based on CF Benchmarks' corresponding Real Time Index (RTI). At the last minute before expiration, 60 RTI prices are collected. The official and final value is the average of these prices, rounded to the nearest 4 decimal places.",
+   "settlement_bounds_type": "default",
+   "settlement_timer_seconds": 1,
+   "settlement_ts": "2026-12-25T00:15:02.022365Z",
+   "settlement_value_dollars": "0.0000",
+   "status": "finalized",
+   "strike_type": "greater_or_equal",
+   "ticker": "KXXRP15M-26DEC241915-15",
+   "title": "XRP price up in next 15 mins?",
+   "updated_time": "2026-12-25T00:15:02.559521Z",
+   "volume_24h_fp": "264778.50",
+   "volume_fp": "264778.50",
+   "yes_ask_dollars": "1.0000",
+   "yes_ask_size_fp": "0.00",
+   "yes_bid_dollars": "0.0000",
+   "yes_bid_size_fp": "0.00",
+   "yes_sub_title": "Target Price: $0.8113"
+  }
+ },
+ "/events/KXXRP15M-26DEC241915": {
+  "event": {
+   "category": "Crypto",
+   "collateral_return_type": "",
+   "event_ticker": "KXXRP15M-26DEC241915",
+   "exchange_index": 2,
+   "last_updated_ts": "2026-12-25T00:00:02.073028Z",
+   "mutually_exclusive": false,
+   "product_metadata": {
+    "cadence": "fifteen_min"
+   },
+   "series_ticker": "KXXRP15M",
+   "settlement_sources": [
+    {
+     "name": "CF Benchmarks",
+     "url": "https://www.cfbenchmarks.com/"
+    }
+   ],
+   "strike_date": "2026-12-25T00:15:00Z",
+   "sub_title": "Dec 24 - 7:00PM EST to 7:15PM EST",
+   "title": "XRP 15 min · $0.8113 target"
+  }
+ }
+}

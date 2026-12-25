@@ -15,6 +15,7 @@
     "add-user": "node --env-file=.env --import tsx src/cli/add-registered-user.ts",
     "release-note": "node scripts/write-release-note.mjs",
     "migrate:encrypt-keys": "node --env-file=.env --import tsx scripts/encrypt-existing-keys.ts",
+    "record:market": "node scripts/record-market.mjs",
     "probe:series": "node --env-file=.env --import tsx scripts/probe-series.ts",
     "smoke:rest": "node --env-file=.env --import tsx scripts/smoke-rest.ts",
     "smoke:ws": "node --env-file=.env --import tsx scripts/smoke-ws.ts",
