@@ -126,6 +126,19 @@ Paste the whole PEM, including the BEGIN and END lines. Reuse the revoked user's
 exact old name so their bets and fills cursor stay attached. Restart the service
 once everyone is stored; the running process does not reload them.
 
+To count a bet that settled shortly before someone registered, run this in the
+container. It prints what it would add. Add `--apply` to write the bets, post each
+result, and post the leaderboard. Running it again never adds a bet twice, and it
+retries a card Discord refused.
+
+```powershell
+railway ssh -- node dist/cli/include-closed-bet.js "Latino Heat" --hours 24
+```
+
+To start the leaderboard over, `node dist/cli/reset-settled.js` prints how many finished
+bets and settlements it would delete, and `--apply` deletes them. Open bets stay. It
+cannot be undone, so copy `/app/data/bets.db` first.
+
 To load a PEM into a variable from PowerShell for pasting:
 
 ```powershell

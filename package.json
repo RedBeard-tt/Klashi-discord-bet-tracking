@@ -12,6 +12,8 @@
     "test": "npm run build && vitest run",
     "check": "node scripts/check.mjs",
     "leaderboard": "node --env-file=.env --import tsx src/cli/leaderboard.ts",
+    "include-closed-bet": "node --env-file=.env --import tsx src/cli/include-closed-bet.ts",
+    "reset-settled": "node --env-file=.env --import tsx src/cli/reset-settled.ts",
     "add-user": "node --env-file=.env --import tsx src/cli/add-registered-user.ts",
     "release-note": "node scripts/write-release-note.mjs",
     "migrate:encrypt-keys": "node --env-file=.env --import tsx scripts/encrypt-existing-keys.ts",
