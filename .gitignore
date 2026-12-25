@@ -10,3 +10,9 @@ data/
 
 # Cursor agent skills (third-party clones)
 .cursor/
+
+# Local editor and agent files. .specstory holds chat transcripts, which can contain secrets.
+.claude/
+.cursorindexingignore
+.specstory/
+.vscode/
