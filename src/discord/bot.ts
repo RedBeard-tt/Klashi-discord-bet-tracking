@@ -488,19 +488,19 @@ export class TrackerBot {
     // exception exits the process. discord.js emits here for every gateway and REST
     // problem, so without this a refused login takes the whole tracker down.
     client.on(Events.Error, (err: unknown) =>
-      log.warn(`discord gateway client error: ${err instanceof Error ? err.message : String(err)}`, {
+      log.warn('discord gateway client error', {
         error: String(err),
       }),
     );
     client.on(Events.ShardError, (err: unknown, shardId: number) =>
-      log.warn(`discord shard ${shardId} error: ${err instanceof Error ? err.message : String(err)}`, {
+      log.warn(`discord shard ${shardId} error`, {
         shardId,
         error: String(err),
       }),
     );
     client.once(Events.ClientReady, (ready) => {
       void this.registerCommands(ready).catch((err) =>
-        log.warn(`slash command registration failed: ${err instanceof Error ? err.message : String(err)}`, {
+        log.warn('slash command registration failed', {
           error: String(err),
         }),
       );
@@ -526,10 +526,8 @@ export class TrackerBot {
         log.info('discord gateway connected');
         return;
       } catch (err) {
-        // The reason belongs in the message text: the Railway phone view hides the
-        // structured fields, and this is the only place that says why commands are dead.
         const reason = err instanceof Error ? err.message : String(err);
-        log.warn(`discord gateway login failed (attempt ${attempt + 1}): ${reason}`, {
+        log.warn(`discord gateway login failed (attempt ${attempt + 1})`, {
           attempt,
           error: reason,
         });

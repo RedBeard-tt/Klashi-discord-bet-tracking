@@ -50,7 +50,7 @@ export async function loadLegIcons(opts: {
     const open = await tag('leg_open');
     return { hit, miss, open };
   } catch (err) {
-    log.warn(`parlay leg images unavailable, cards use text brackets: ${String(err)}`);
+    log.warn('parlay leg images unavailable, cards use text brackets', { error: String(err) });
     return TEXT_LEG_ICONS;
   }
 }

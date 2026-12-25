@@ -4,7 +4,7 @@ import WebSocket from 'ws';
 import { isKalshiAuthFailure } from './authFailure.js';
 import { buildAuthHeaders, loadPrivateKey } from './sign.js';
 import { normalizeWsFill } from './normalize.js';
-import { log } from '../log.js';
+import { userLog, type Log } from '../log.js';
 import type { NormalizedFill, WsFillMsg } from './types.js';
 
 export interface FillListenerOptions {
@@ -39,6 +39,7 @@ export interface DisconnectInfo {
 export class FillListener extends EventEmitter {
   private readonly opts: Required<Omit<FillListenerOptions, 'wsFactory'>> & Pick<FillListenerOptions, 'wsFactory'>;
   private readonly key: KeyObject;
+  private readonly log: Log;
   private ws: WebSocket | null = null;
   private stopped = false;
   private reconnectAttempt = 0;
@@ -58,6 +59,7 @@ export class FillListener extends EventEmitter {
       ...opts,
     };
     this.key = loadPrivateKey(opts.privateKeyPem);
+    this.log = userLog(opts.userName);
   }
 
   start(): void {
@@ -86,7 +88,7 @@ export class FillListener extends EventEmitter {
     if (this.stopped) return;
     const wsPath = new URL(this.opts.wsUrl).pathname; // /trade-api/ws/v2
     const headers = buildAuthHeaders(this.key, this.opts.apiKeyId, 'GET', wsPath);
-    log.info('ws connecting', { url: this.opts.wsUrl, attempt: this.reconnectAttempt });
+    this.log.info('ws connecting', { url: this.opts.wsUrl, attempt: this.reconnectAttempt });
 
     const ws = this.opts.wsFactory
       ? this.opts.wsFactory(this.opts.wsUrl, headers as unknown as Record<string, string>)
@@ -94,7 +96,7 @@ export class FillListener extends EventEmitter {
     this.ws = ws;
 
     ws.on('open', () => {
-      log.info('ws open, subscribing to fill channel');
+      this.log.info('ws open, subscribing to fill channel');
       ws.send(JSON.stringify({ id: this.msgId++, cmd: 'subscribe', params: { channels: ['fill'] } }));
       this.armSilenceTimer();
       this.armPingTimer();
@@ -106,12 +108,12 @@ export class FillListener extends EventEmitter {
       try {
         parsed = JSON.parse(data.toString());
       } catch {
-        log.warn('ws unparseable message', { data: data.toString().slice(0, 200) });
+        this.log.warn('ws unparseable message', { data: data.toString().slice(0, 200) });
         return;
       }
       switch (parsed.type) {
         case 'subscribed': {
-          log.info('ws subscribed to fill channel');
+          this.log.info('ws subscribed to fill channel');
           this.reconnectAttempt = 0;
           if (this.downSinceMs !== null) {
             const downMs = Date.now() - this.downSinceMs;
@@ -125,7 +127,7 @@ export class FillListener extends EventEmitter {
         case 'fill': {
           const msg = parsed.msg as WsFillMsg;
           if (this.seenTradeIds.has(msg.trade_id)) {
-            log.debug('ws duplicate fill ignored', { trade_id: msg.trade_id });
+            this.log.debug('ws duplicate fill ignored', { trade_id: msg.trade_id });
             return;
           }
           this.seenTradeIds.add(msg.trade_id);
@@ -137,14 +139,14 @@ export class FillListener extends EventEmitter {
           try {
             fill = normalizeWsFill(msg, this.opts.userName);
           } catch (err) {
-            log.error('ws fill normalization failed', { error: String(err), msg });
+            this.log.error('ws fill normalization failed', { error: String(err), fill: msg });
             return;
           }
           this.emit('fill', fill);
           break;
         }
         case 'error': {
-          log.warn('ws server error message', { msg: parsed.msg });
+          this.log.warn('ws server error', { error: JSON.stringify(parsed.msg) });
           this.emit('error', new Error(`ws server error: ${JSON.stringify(parsed.msg)}`));
           break;
         }
@@ -158,7 +160,7 @@ export class FillListener extends EventEmitter {
 
     ws.on('error', (err) => {
       const error = err instanceof Error ? err : new Error(String(err));
-      log.warn('ws error', { error: error.message });
+      this.log.warn('ws error', { error: error.message });
       // A 401 is the key, not a dropped socket. Stop before 'close' schedules another try.
       if (isKalshiAuthFailure(error)) {
         this.stopped = true;
@@ -175,7 +177,7 @@ export class FillListener extends EventEmitter {
       this.clearTimers();
       if (this.downSinceMs === null) this.downSinceMs = Date.now();
       const info: DisconnectInfo = { code, reason: reasonBuf?.toString(), downSinceMs: this.downSinceMs };
-      log.warn('ws closed', { code, reason: info.reason });
+      this.log.warn('ws closed', { code, reason: info.reason });
       this.emit('disconnected', info);
       this.scheduleReconnect();
     });
@@ -186,14 +188,14 @@ export class FillListener extends EventEmitter {
     const base = Math.min(1000 * 2 ** this.reconnectAttempt, this.opts.maxBackoffMs);
     const delay = Math.round(base / 2 + Math.random() * (base / 2));
     this.reconnectAttempt++;
-    log.info('ws reconnect scheduled', { delayMs: delay, attempt: this.reconnectAttempt });
+    this.log.info('ws reconnect scheduled', { delayMs: delay, attempt: this.reconnectAttempt });
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
   }
 
   private armSilenceTimer(): void {
     if (this.silenceTimer) clearTimeout(this.silenceTimer);
     this.silenceTimer = setTimeout(() => {
-      log.warn('ws silence timeout, forcing reconnect', { timeoutMs: this.opts.silenceTimeoutMs });
+      this.log.warn('ws silence timeout, forcing reconnect', { timeoutMs: this.opts.silenceTimeoutMs });
       try {
         this.ws?.terminate();
       } catch {

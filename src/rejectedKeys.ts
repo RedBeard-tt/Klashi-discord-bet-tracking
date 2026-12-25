@@ -42,7 +42,7 @@ export function retireRejectedKey(failure: UserStartFailure, store: RejectedKeyS
   store.setMeta(metaKey(failure.name), failure.apiKeyId);
   if (failure.source !== 'registered') return;
   if (store.deleteRegisteredUserByName(failure.name)) {
-    log.warn(`${failure.name}: deleted the stored Kalshi key, it is no longer valid`, { user: failure.name });
+    log.warn('deleted the stored Kalshi key, it is no longer valid', { user: failure.name });
   }
 }
 

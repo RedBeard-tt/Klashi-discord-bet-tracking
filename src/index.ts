@@ -42,7 +42,7 @@ const OPS_ALERT_DOWN_MS = 2 * 60_000;
  */
 function failedSettlementPost(bet: BetRow): (err: unknown) => void {
   return (err) =>
-    log.error(`${bet.user_name}: settlement post failed for ${bet.market_ticker}`, {
+    log.error(`settlement post failed for ${bet.market_ticker}`, {
       user: bet.user_name,
       orderId: bet.order_id,
       error: String(err),
@@ -292,7 +292,7 @@ class App implements TrackerController {
     const { start: named, clashes } = withoutRegisteredNameClashes(targets);
     for (const clash of clashes) {
       log.error(
-        `${clash.name}: a Discord registration uses the same name as a USER_<n> account, so the Discord key is not started`,
+        'a Discord registration uses the same name as a USER_<n> account, so the Discord key is not started',
         { user: clash.name },
       );
     }
@@ -301,7 +301,7 @@ class App implements TrackerController {
     const { start, skipped: alreadyRejected } = partitionRejectedTargets(named, this.db);
     for (const target of alreadyRejected) {
       this.rejectedUsers.set(target.name, target.source);
-      log.warn(`${target.name}: Kalshi key was rejected earlier and has not been replaced; account stays paused`, {
+      log.warn('Kalshi key was rejected earlier and has not been replaced; account stays paused', {
         user: target.name,
         source: target.source,
       });
@@ -378,7 +378,7 @@ class App implements TrackerController {
       log.error('stop after rejected key failed', { user: user.name, error: String(err) }),
     );
     if (!fresh) return;
-    log.error(`${user.name}: Kalshi rejected the API key while the tracker was running; account is paused`, {
+    log.error('Kalshi rejected the API key while the tracker was running; account is paused', {
       user: user.name,
       source,
     });
@@ -442,7 +442,7 @@ class App implements TrackerController {
       const delay = parlayRetryDelayMs(attempt, bet.first_fill_ts_ms, Date.now());
       if (delay != null) {
         this.parlayAttempts.set(orderId, attempt + 1);
-        log.info(`${bet.user_name}: parlay legs not ready, posting later`, {
+        log.info('parlay legs not ready, posting later', {
           user: bet.user_name,
           orderId,
           ticker: bet.market_ticker,
@@ -490,7 +490,7 @@ class App implements TrackerController {
     if (!isParlayLoss(bet, market)) return undefined;
     const pipeline = this.manager.get(bet.user_name);
     if (!pipeline) {
-      log.error(`${bet.user_name}: parlay leg results skipped, no live Kalshi client for ${bet.market_ticker}`, {
+      log.error(`parlay leg results skipped, no live Kalshi client for ${bet.market_ticker}`, {
         user: bet.user_name,
         orderId: bet.order_id,
       });
@@ -505,7 +505,7 @@ class App implements TrackerController {
           const components = await pipeline.client.getMarketsByTickers(missing);
           legs = withComponentSettlements(legs, components);
         } catch (err) {
-          log.error(`${bet.user_name}: parlay leg component results failed for ${bet.market_ticker}`, {
+          log.error(`parlay leg component results failed for ${bet.market_ticker}`, {
             user: bet.user_name,
             orderId: bet.order_id,
             error: String(err),
@@ -515,7 +515,7 @@ class App implements TrackerController {
       const marks = marksForStoredLegs(market.comboLegs, legs);
       return anyLegMark(marks) ? marks : undefined;
     } catch (err) {
-      log.error(`${bet.user_name}: parlay leg results failed for ${bet.market_ticker}`, {
+      log.error(`parlay leg results failed for ${bet.market_ticker}`, {
         user: bet.user_name,
         orderId: bet.order_id,
         error: String(err),
@@ -718,7 +718,7 @@ process.on('uncaughtException', (err) => {
   process.exit(1);
 });
 process.on('unhandledRejection', (reason) => {
-  log.error('unhandled rejection, exiting for restart', { reason: String(reason) });
+  log.error('unhandled rejection, exiting for restart', { error: String(reason) });
   process.exit(1);
 });
 

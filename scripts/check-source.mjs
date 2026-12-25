@@ -26,7 +26,14 @@ function onlyClientsFetch(node, path) {
   report(node, 'fetch() skips the rate-limit pause. Call Discord with DiscordRest.call (src/discord/rest.ts) and Kalshi with a KalshiClient method (src/kalshi/client.ts).');
 }
 
-const RULES = [onlyClientsFetch];
+/** These run once per account, so a line without the name cannot be acted on. */
+const PER_USER = ['src/kalshi/fillListener.ts', 'src/reconcile/index.ts'];
+function perUserLogsNameTheUser(node, path) {
+  if (!ts.isImportSpecifier(node) || !PER_USER.includes(path)) return;
+  if ((node.propertyName ?? node.name).text === 'log') report(node, 'This code belongs to one account. Use userLog(userName) from src/log.ts instead of log.');
+}
+
+const RULES = [onlyClientsFetch, perUserLogsNameTheUser];
 
 for (const file of program.getSourceFiles()) {
   const path = relative(root, file.fileName).replaceAll('\\', '/');
