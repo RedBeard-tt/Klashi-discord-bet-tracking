@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { KalshiClient } from '../kalshi/client.js';
 import type { BetRow, BetTrackerDb } from '../db/index.js';
+import { runInBackground } from '../background.js';
 import { userLog, type Log } from '../log.js';
 
 /**
@@ -29,8 +30,8 @@ export class Reconciler extends EventEmitter {
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.safeRunOnce(), this.intervalSec * 1000);
-    void this.safeRunOnce();
+    this.timer = setInterval(() => this.poll(), this.intervalSec * 1000);
+    this.poll();
   }
 
   stop(): void {
@@ -38,17 +39,21 @@ export class Reconciler extends EventEmitter {
     this.timer = null;
   }
 
-  private async safeRunOnce(): Promise<void> {
+  /** The REST client already retried with backoff, so a failed pass is logged and the next tick tries again. */
+  private poll(): void {
     if (this.running) return; // never overlap passes
     this.running = true;
-    try {
-      await this.runOnce();
-    } catch (err) {
-      // REST client already retried with backoff; log and let the next tick retry
-      this.log.error('reconcile pass failed', { error: String(err) });
-    } finally {
-      this.running = false;
-    }
+    runInBackground(
+      'reconcile pass',
+      async () => {
+        try {
+          await this.runOnce();
+        } finally {
+          this.running = false;
+        }
+      },
+      { user: this.userName },
+    );
   }
 
   /** One full polling pass. Idempotent: replays are no-ops via the settlements PK. */

@@ -17,6 +17,7 @@ import {
   type ModalSubmitInteraction,
 } from 'discord.js';
 import { KalshiClient } from '../kalshi/client.js';
+import { runInBackground } from '../background.js';
 import { log } from '../log.js';
 import type { DiscordEmbed, DiscordMessage } from './embeds.js';
 
@@ -499,14 +500,10 @@ export class TrackerBot {
       }),
     );
     client.once(Events.ClientReady, (ready) => {
-      void this.registerCommands(ready).catch((err) =>
-        log.warn('slash command registration failed', {
-          error: String(err),
-        }),
-      );
+      runInBackground('slash command registration', () => this.registerCommands(ready));
     });
     client.on(Events.InteractionCreate, (interaction) =>
-      void this.route(interaction).catch((err) => log.error('interaction handler failed', { error: String(err) })),
+      runInBackground('interaction handler', () => this.route(interaction)),
     );
   }
 
@@ -545,21 +542,17 @@ export class TrackerBot {
     }
   }
 
-  private loginOnce(client: Client): Promise<string> {
+  private async loginOnce(client: Client): Promise<string> {
     const timeoutMs = this.opts.loginAttemptTimeoutMs ?? 20_000;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`discord gateway login timed out after ${timeoutMs}ms`)), timeoutMs);
-      client.login(this.opts.botToken).then(
-        (token) => {
-          clearTimeout(timer);
-          resolve(token);
-        },
-        (err: unknown) => {
-          clearTimeout(timer);
-          reject(err);
-        },
-      );
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`discord gateway login timed out after ${timeoutMs}ms`)), timeoutMs);
     });
+    try {
+      return await Promise.race([client.login(this.opts.botToken), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async registerCommands(client: Client<true>): Promise<void> {

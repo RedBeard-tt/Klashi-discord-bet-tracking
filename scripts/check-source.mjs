@@ -33,7 +33,26 @@ function perUserLogsNameTheUser(node, path) {
   if ((node.propertyName ?? node.name).text === 'log') report(node, 'This code belongs to one account. Use userLog(userName) from src/log.ts instead of log.');
 }
 
-const RULES = [onlyClientsFetch, perUserLogsNameTheUser];
+/** An unhandled rejection exits the process, and that takes every account down. */
+const USE_BACKGROUND = 'Await it, or start it with runInBackground from src/background.ts, which logs a failure instead of exiting the process.';
+const isPromise = (type) => type.getProperty('then') !== undefined || (type.isUnion() && type.types.some(isPromise));
+const mayBeVoid = (type) => (type.flags & ts.TypeFlags.Void) !== 0 || (type.isUnion() && type.types.some(mayBeVoid));
+
+function noLoosePromise(node, path) {
+  if (path === 'src/background.ts') return;
+  const loose = ts.isVoidExpression(node) || (ts.isExpressionStatement(node) && !ts.isBinaryExpression(node.expression) && !ts.isVoidExpression(node.expression));
+  if (loose && isPromise(checker.getTypeAtLocation(node.expression))) report(node, `Nothing handles this promise if it rejects. ${USE_BACKGROUND}`);
+}
+
+/** An async callback handed to setInterval, .on(), or any other caller that ignores what it returns. */
+function noIgnoredAsyncCallback(node) {
+  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) return;
+  const expected = checker.getContextualType(node)?.getCallSignatures()[0];
+  const own = checker.getSignatureFromDeclaration(node);
+  if (expected && own && mayBeVoid(expected.getReturnType()) && isPromise(own.getReturnType())) report(node, `The caller ignores the promise this callback returns. ${USE_BACKGROUND}`);
+}
+
+const RULES = [onlyClientsFetch, perUserLogsNameTheUser, noLoosePromise, noIgnoredAsyncCallback];
 
 for (const file of program.getSourceFiles()) {
   const path = relative(root, file.fileName).replaceAll('\\', '/');

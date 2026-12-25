@@ -1,4 +1,5 @@
 import { loadConfig, type Config, type UserConfig } from './config.js';
+import { runInBackground } from './background.js';
 import { log, setLogLevel } from './log.js';
 import { BetTrackerDb, type BetRow } from './db/index.js';
 import { KalshiClient } from './kalshi/client.js';
@@ -34,20 +35,6 @@ const BACKFILL_OVERLAP_SEC = 300; // re-request 5 min of history; trade_id PK de
 // fill -> Discord latency well under the 2s target.
 const POST_DEBOUNCE_MS = 750;
 const OPS_ALERT_DOWN_MS = 2 * 60_000;
-
-/**
- * A settlement post is fired and forgotten, and an unhandled rejection exits the
- * process. One market lookup or one Discord reply that is not JSON must not take the
- * tracker down with it.
- */
-function failedSettlementPost(bet: BetRow): (err: unknown) => void {
-  return (err) =>
-    log.error(`settlement post failed for ${bet.market_ticker}`, {
-      user: bet.user_name,
-      orderId: bet.order_id,
-      error: String(err),
-    });
-}
 
 /** Callbacks the orchestrator hands each pipeline so events flow back to the App. */
 interface PipelineDeps {
@@ -131,13 +118,18 @@ class UserPipeline implements ManagedPipeline {
     this.listener.on('fill', (fill: NormalizedFill) => this.deps.handleFill(fill));
     this.listener.on('connected', (info: { wasDownMs: number }) => {
       this.deps.onConnected(this.name, info.wasDownMs);
-      void this.backfill().catch((err) => {
-        if (isKalshiAuthFailure(err)) {
-          this.deps.onAuthFailed(this.user);
-          return;
-        }
-        log.error('backfill after reconnect failed', { user: this.name, error: String(err) });
-      });
+      runInBackground(
+        'backfill after reconnect',
+        async () => {
+          try {
+            await this.backfill();
+          } catch (err) {
+            if (!isKalshiAuthFailure(err)) throw err;
+            this.deps.onAuthFailed(this.user);
+          }
+        },
+        { user: this.name },
+      );
     });
     this.listener.on('error', (err: Error) => {
       if (isKalshiAuthFailure(err)) this.deps.onAuthFailed(this.user);
@@ -217,7 +209,7 @@ class App implements TrackerController {
           reconcileIntervalSec: cfg.reconcileIntervalSec,
           handleFill: (fill) => this.handleFill(fill),
           importPositions: (userName, client) => this.importAndAnnounce(userName, client).then(() => undefined),
-          onSettled: (bet) => void this.postSettlement(bet).catch(failedSettlementPost(bet)),
+          onSettled: (bet) => this.postSettlementInBackground(bet),
           onPassComplete: (count) => {
             if (count > 0) this.leaderboard.requestPost();
           },
@@ -322,9 +314,7 @@ class App implements TrackerController {
     // A replaced key that works again is forgotten, so a later rejection is announced.
     for (const name of this.manager.names()) clearRejectedKey(name, this.db);
     if (skipped.length > 0) {
-      void this.poster.post(opsAlertEmbed(skippedUsersAlert(skipped))).catch((err) =>
-        log.error('rejected-key alert failed', { error: String(err) }),
-      );
+      runInBackground('rejected-key alert', () => this.poster.post(opsAlertEmbed(skippedUsersAlert(skipped))));
     }
     if (fatal.length > 0) {
       throw new Error(fatal.map((f) => f.message).join('; '));
@@ -341,14 +331,11 @@ class App implements TrackerController {
   private onUserConnected(name: string, wasDownMs: number): void {
     log.info('listening for fills', { user: name, wasDownMs });
     if (wasDownMs > OPS_ALERT_DOWN_MS) {
-      void this.poster
-        .post(
-          opsAlertEmbed(
-            `${name}: reconnected to Kalshi after ${Math.round(wasDownMs / 60_000)} min offline. ` +
-              'Any fills from the gap are being backfilled now.',
-          ),
-        )
-        .catch((err) => log.error('reconnect alert failed', { user: name, error: String(err) }));
+      const alert = opsAlertEmbed(
+        `${name}: reconnected to Kalshi after ${Math.round(wasDownMs / 60_000)} min offline. ` +
+          'Any fills from the gap are being backfilled now.',
+      );
+      runInBackground('reconnect alert', () => this.poster.post(alert), { user: name });
     }
   }
 
@@ -366,25 +353,20 @@ class App implements TrackerController {
 
   /** Terminal bets whose win/loss message never landed. History was stamped at migration. */
   private sweepUnpostedResults(): void {
-    for (const bet of this.db.getUnpostedResults()) {
-      void this.postSettlement(bet).catch(failedSettlementPost(bet));
-    }
+    for (const bet of this.db.getUnpostedResults()) this.postSettlementInBackground(bet);
   }
 
   private onUserAuthFailed(user: UserConfig): void {
     const source = this.envUserNames.has(user.name) ? 'env' : 'registered';
     const fresh = noteRuntimeRejection(user.name, source, user.apiKeyId, this.rejectedUsers, this.db);
-    void this.manager.stop(user.name).catch((err) =>
-      log.error('stop after rejected key failed', { user: user.name, error: String(err) }),
-    );
+    runInBackground('stop after rejected key', () => this.manager.stop(user.name), { user: user.name });
     if (!fresh) return;
     log.error('Kalshi rejected the API key while the tracker was running; account is paused', {
       user: user.name,
       source,
     });
-    void this.poster.post(opsAlertEmbed(skippedUsersAlert([{ name: user.name, source }]))).catch((err) =>
-      log.error('rejected-key alert failed', { user: user.name, error: String(err) }),
-    );
+    const alert = opsAlertEmbed(skippedUsersAlert([{ name: user.name, source }]));
+    runInBackground('rejected-key alert', () => this.poster.post(alert), { user: user.name });
   }
 
   /** Full fill pipeline: persist -> aggregate bet -> schedule Discord post. */
@@ -413,7 +395,7 @@ class App implements TrackerController {
       if (!this.parlayAttempts.has(result.bet.order_id)) this.schedulePost(result.bet.order_id);
     }
     // Bets fully closed by an early sell get their result posted right away
-    for (const closed of result.closedBets) void this.postSettlement(closed).catch(failedSettlementPost(closed));
+    for (const closed of result.closedBets) this.postSettlementInBackground(closed);
     if (result.closedBets.length > 0) this.leaderboard.requestPost();
     return true;
   }
@@ -426,9 +408,7 @@ class App implements TrackerController {
       orderId,
       setTimeout(() => {
         this.postTimers.delete(orderId);
-        void this.postNewBet(orderId).catch((err) =>
-          log.error('new bet post failed', { orderId, error: String(err) }),
-        );
+        runInBackground('new bet post', () => this.postNewBet(orderId), { orderId });
       }, delayMs),
     );
   }
@@ -460,6 +440,13 @@ class App implements TrackerController {
       this.db.markBetPosted(orderId);
       log.info('new bet posted', { user: bet.user_name, orderId, messageId: id });
     }
+  }
+
+  private postSettlementInBackground(bet: BetRow): void {
+    runInBackground(`settlement post for ${bet.market_ticker}`, () => this.postSettlement(bet), {
+      user: bet.user_name,
+      orderId: bet.order_id,
+    });
   }
 
   private async postSettlement(bet: BetRow): Promise<void> {
@@ -711,8 +698,8 @@ async function shutdown(signal: string): Promise<void> {
   await app.stop();
   process.exit(0);
 }
-process.on('SIGINT', () => void shutdown('SIGINT'));
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => runInBackground('shutdown', () => shutdown('SIGINT')));
+process.on('SIGTERM', () => runInBackground('shutdown', () => shutdown('SIGTERM')));
 process.on('uncaughtException', (err) => {
   log.error('uncaught exception, exiting for restart', { error: String(err), stack: err.stack });
   process.exit(1);
