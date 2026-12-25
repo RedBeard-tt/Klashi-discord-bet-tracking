@@ -71,6 +71,7 @@ describe('FillListener', () => {
       wsUrl: `ws://127.0.0.1:${port}/trade-api/ws/v2`,
       apiKeyId: 'key-id',
       privateKeyPem: pem,
+      userName: 'Alice',
       silenceTimeoutMs: 60_000,
       pingIntervalMs: 60_000,
       maxBackoffMs: 50, // fast reconnect in tests
@@ -149,6 +150,7 @@ describe('FillListener', () => {
       wsUrl: `ws://127.0.0.1:${port}/trade-api/ws/v2`,
       apiKeyId: 'key-id',
       privateKeyPem: pem,
+      userName: 'Alice',
       silenceTimeoutMs: 150, // very aggressive for the test
       pingIntervalMs: 60_000, // never ping, so silence triggers
       maxBackoffMs: 50,
@@ -183,6 +185,7 @@ describe('FillListener', () => {
       wsUrl: 'ws://127.0.0.1:9/trade-api/ws/v2',
       apiKeyId: 'key-id',
       privateKeyPem: pem,
+      userName: 'Alice',
       maxBackoffMs: 20,
       silenceTimeoutMs: 60_000,
       pingIntervalMs: 60_000,

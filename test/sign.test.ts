@@ -10,11 +10,11 @@ import { buildAuthHeaders, loadPrivateKey, signKalshi } from '../src/kalshi/sign
 
 const { privateKey: rsaPrivate } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const rsaPem = rsaPrivate.export({ type: 'pkcs8', format: 'pem' }) as string;
-const rsaPublic = createPublicKey(rsaPrivate);
+const rsaPublic = createPublicKey(rsaPem);
 
 const { privateKey: edPrivate } = generateKeyPairSync('ed25519');
 const edPem = edPrivate.export({ type: 'pkcs8', format: 'pem' }) as string;
-const edPublic = createPublicKey(edPrivate);
+const edPublic = createPublicKey(edPem);
 
 function verifyRsa(message: string, signatureB64: string): boolean {
   return cryptoVerify(

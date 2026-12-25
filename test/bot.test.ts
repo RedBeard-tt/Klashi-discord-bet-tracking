@@ -307,8 +307,8 @@ describe('handleStatus', () => {
   it('lists tracked users with connectivity and source', async () => {
     const controller = fakeController({
       statusList: vi.fn(() => [
-        { name: 'Alice', source: 'env', connected: true },
-        { name: 'Bob', source: 'registered', connected: false },
+        { name: 'Alice', source: 'env' as const, connected: true },
+        { name: 'Bob', source: 'registered' as const, connected: false },
       ]),
     });
     const i = fakeInteraction();
@@ -321,7 +321,7 @@ describe('handleStatus', () => {
 
   it('tells a rejected key to re-register', async () => {
     const controller = fakeController({
-      statusList: vi.fn(() => [{ name: 'Cara', source: 'registered', connected: false, keyRejected: true }]),
+      statusList: vi.fn(() => [{ name: 'Cara', source: 'registered' as const, connected: false, keyRejected: true }]),
     });
     const i = fakeInteraction();
     await handleStatus(i, { restBase: 'x', controller });
@@ -330,7 +330,7 @@ describe('handleStatus', () => {
 
   it('points a rejected env key at Railway instead of /register', async () => {
     const controller = fakeController({
-      statusList: vi.fn(() => [{ name: 'Dan', source: 'env', connected: false, keyRejected: true }]),
+      statusList: vi.fn(() => [{ name: 'Dan', source: 'env' as const, connected: false, keyRejected: true }]),
     });
     const i = fakeInteraction();
     await handleStatus(i, { restBase: 'x', controller });

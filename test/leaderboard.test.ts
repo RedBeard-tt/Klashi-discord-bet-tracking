@@ -9,7 +9,7 @@ function fakePoster(): { poster: DiscordPoster; sent: string[] } {
     botToken: 't',
     channelId: '123456789012345678',
     minGapMs: 0,
-    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
       sent.push(String(init?.body));
       return new Response(JSON.stringify({ id: `m${sent.length}` }), { status: 200 });
     }) as typeof fetch,

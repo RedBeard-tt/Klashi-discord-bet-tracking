@@ -520,7 +520,7 @@ describe('importSummaryEmbed', () => {
       text: `${leg} #${i}`,
       marketTicker: `KXLEG-${i}`,
     }));
-    const info = new Map([
+    const info = new Map<string, MarketInfo>([
       ['KXMVE-LONG', { marketTicker: 'KXMVE-LONG', sport: 'Football', isSport: true, source: 'tags', comboLegs }],
     ]);
     const one = importSummaryEmbed(
@@ -638,7 +638,7 @@ describe('DiscordPoster', () => {
       botToken: 'secret-token',
       channelId: '123456789012345678',
       minGapMs: 0,
-      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
         calls.push(String(init?.body));
         return new Response(JSON.stringify({ id: `msg-${calls.length}` }), { status: 200 });
       }) as typeof fetch,
