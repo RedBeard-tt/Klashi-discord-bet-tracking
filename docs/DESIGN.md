@@ -65,7 +65,7 @@ Bounds: all values fit comfortably in JS safe integers (2^53); no BigInt needed.
 
 ## 4. SQLite schema
 
-Migrations are ordered SQL files in `src/db/migrations/`, applied at startup inside a
+Migrations are the ordered list in `src/db/migrations.ts`, applied at startup inside a
 transaction; applied names recorded in `schema_migrations`.
 
 ```sql
