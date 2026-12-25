@@ -77,6 +77,7 @@ CREATE TABLE meta (
 --   'fills_cursor_ts_ms:<userName>'    (last processed fill ts_ms for that user),
 --   'settlements_cursor_ts:<userName>' (unix seconds for min_ts param for that user)
 --   'rejected_key_id:<userName>'       (api key id Kalshi rejected; suppresses a repeat notice)
+-- 'discord_paused_until_ms' is shared: epoch ms before which DiscordRest sends nothing
 
 CREATE TABLE fills (
   trade_id      TEXT PRIMARY KEY,          -- idempotency key
@@ -285,7 +286,7 @@ overlap harmless. REST fill rows map to WS shape (REST returns the same core fie
 | Fill listener | `src/kalshi/fillListener.ts` | `FillListener extends EventEmitter` — events: `fill(msg)`, `connected`, `disconnected(info)`; heartbeat watchdog (force reconnect after `WS_SILENCE_TIMEOUT_MS`, default 30 s; client pings every 10 s); reconnect backoff 1 s → 60 s |
 | DB | `src/db/` | `openDb(path)`, migrations, repos: `fillsRepo`, `betsRepo`, `marketsRepo`, `settlementsRepo`, `metaRepo`, `leaderboardQuery` |
 | Classifier | `src/classify/` | `classifyMarket(ticker) → { sport, isSport, source }`, SQLite-cached; mapping data in `src/classify/sportMap.ts` |
-| Discord | `src/discord/` | `DiscordPoster` with rate-limit queue (5 msgs / 5 s + 429 retry_after); embed builders `newBetEmbed`, `settlementEmbed`, `leaderboardEmbed`, `opsAlertEmbed`; `TrackerBot` (gateway/slash commands, non-fatal) |
+| Discord | `src/discord/` | `DiscordRest` is the only REST client: it holds the token and one rate-limit pause (429 retry_after, kept in `meta`) for every caller; `DiscordPoster` queues channel posts through it (5 msgs / 5 s); embed builders `newBetEmbed`, `settlementEmbed`, `leaderboardEmbed`, `opsAlertEmbed`; `TrackerBot` (gateway/slash commands, non-fatal) |
 | Users | `src/userManager.ts` | `UserManager` — starts/stops/replaces per-user pipelines at runtime (env at boot, Discord `/register` at runtime) |
 | Reconciler | `src/reconcile/` | `Reconciler` (per user) — `runOnce()`, interval loop, uses that user's settlements cursor and grades that user's bets, emits `betSettled`, `passComplete(settledCount)` |
 | Leaderboard | `src/leaderboard.ts` | `computeLeaderboard(db)`, `postLeaderboard()`; CLI entry `npm run leaderboard` |

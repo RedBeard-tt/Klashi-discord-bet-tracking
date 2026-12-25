@@ -7,8 +7,9 @@ import { normalizeRestFill } from './kalshi/normalize.js';
 import type { NormalizedFill } from './kalshi/types.js';
 import { Classifier, parlayReadyToPost, parlayRetryDelayMs, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
+import { DiscordRest } from './discord/rest.js';
 import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
-import { loadLegIcons, shouldLoadLegIcons, TEXT_LEG_ICONS, type LegIcons } from './discord/legIcons.js';
+import { loadLegIcons, TEXT_LEG_ICONS, type LegIcons } from './discord/legIcons.js';
 import {
   anyLegMark,
   isParlayLoss,
@@ -179,6 +180,7 @@ class UserPipeline implements ManagedPipeline {
 class App implements TrackerController {
   private readonly db: BetTrackerDb;
   private readonly classifier: Classifier;
+  private readonly discord: DiscordRest;
   private readonly poster: DiscordPoster;
   private readonly leaderboard: LeaderboardService;
   private readonly manager: UserManager<UserPipeline>;
@@ -197,13 +199,11 @@ class App implements TrackerController {
     this.db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey);
     // Rewrite any pre-encryption plaintext PEMs still on the volume (idempotent).
     this.db.encryptLegacyPlaintextKeys();
+    this.discord = new DiscordRest({ botToken: cfg.discordBotToken, apiBase: cfg.discordApiBase, store: this.db });
     this.poster = new DiscordPoster({
-      botToken: cfg.discordBotToken,
+      rest: this.discord,
       channelId: cfg.discordChannelId,
-      apiBase: cfg.discordApiBase,
       postingEnabled: cfg.discordPostingEnabled,
-      getPausedUntil: () => Number(this.db.getMeta('discord_paused_until_ms') ?? 0),
-      setPausedUntil: (untilMs) => this.db.setMeta('discord_paused_until_ms', String(untilMs)),
     });
     this.leaderboard = new LeaderboardService(this.db, this.poster);
     this.envUserNames = new Set(cfg.users.map((u) => u.name));
@@ -275,12 +275,7 @@ class App implements TrackerController {
     });
 
     // Before any Kalshi pipeline, so the first loss card already has the images.
-    const pausedUntilMs = Number(this.db.getMeta('discord_paused_until_ms') ?? 0);
-    if (shouldLoadLegIcons(this.cfg.discordPostingEnabled, pausedUntilMs, Date.now())) {
-      this.legIcons = await loadLegIcons({ botToken: this.cfg.discordBotToken, apiBase: this.cfg.discordApiBase });
-    } else {
-      log.info('parlay leg images skipped: discord posting is off or paused', { pausedUntilMs });
-    }
+    if (this.cfg.discordPostingEnabled) this.legIcons = await loadLegIcons({ rest: this.discord });
 
     // Discord gateway first so slash commands work even while Kalshi backfill posts.
     if (this.bot) await this.bot.start();

@@ -8,6 +8,7 @@ const CHECKS = [
   // Railway builds with `npm ci`, which refuses a lockfile that package.json has moved past.
   ['lockfile matches package.json (fix: npm install, then commit package-lock.json)', 'npm ci --dry-run --ignore-scripts --no-audit --no-fund'],
   ['types in src, test, and scripts', 'npx --no-install tsc -p tsconfig.check.json'],
+  ['rules about src (scripts/check-source.mjs)', 'node scripts/check-source.mjs'],
   ['build and tests', 'npm test'],
 ];
 

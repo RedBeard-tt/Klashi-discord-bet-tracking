@@ -2,17 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { BetTrackerDb } from '../src/db/index.js';
 import { LeaderboardService } from '../src/leaderboard.js';
 import { DiscordPoster } from '../src/discord/poster.js';
+import { fakeRest } from './fakeDiscord.js';
 
 function fakePoster(): { poster: DiscordPoster; sent: string[] } {
   const sent: string[] = [];
   const poster = new DiscordPoster({
-    botToken: 't',
     channelId: '123456789012345678',
     minGapMs: 0,
-    fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+    rest: fakeRest((async (_url: string | URL | Request, init?: RequestInit) => {
       sent.push(String(init?.body));
       return new Response(JSON.stringify({ id: `m${sent.length}` }), { status: 200 });
-    }) as typeof fetch,
+    }) as typeof fetch),
   });
   return { poster, sent };
 }

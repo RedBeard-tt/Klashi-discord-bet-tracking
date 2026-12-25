@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEG_ICON_PNG } from '../src/discord/legIconImages.js';
-import { loadLegIcons, shouldLoadLegIcons, TEXT_LEG_ICONS } from '../src/discord/legIcons.js';
+import { loadLegIcons, TEXT_LEG_ICONS } from '../src/discord/legIcons.js';
+import { DiscordPoster } from '../src/discord/poster.js';
+import { DiscordRest } from '../src/discord/rest.js';
+import { fakeRest, pauseStore } from './fakeDiscord.js';
 
 const API = 'https://discord.test/api/v10';
 
@@ -34,7 +37,7 @@ function fakeDiscord(existing: { id: string; name: string }[], override?: (call:
 }
 
 const load = (fetchImpl: typeof fetch, timeoutMs?: number) =>
-  loadLegIcons({ botToken: 'secret-token', apiBase: API, fetchImpl, timeoutMs });
+  loadLegIcons({ rest: fakeRest(fetchImpl, { apiBase: API }), timeoutMs });
 
 describe('loadLegIcons', () => {
   let warn: ReturnType<typeof vi.spyOn>;
@@ -93,15 +96,15 @@ describe('loadLegIcons', () => {
   });
 
   it.each([
-    ['a rejected token', '/applications/@me', 401],
-    ['a rate limit', '/applications/42/emojis', 429],
-  ])('falls back to text after %s, without retrying', async (_label, path, status) => {
+    ['a rejected token', '/applications/@me', 401, 'Discord answered 401'],
+    ['a rate limit', '/applications/42/emojis', 429, 'Discord rate limit'],
+  ])('falls back to text after %s, without retrying', async (_label, path, status, reason) => {
     const discord = fakeDiscord([], (c) => (c.path === path ? new Response('{}', { status }) : undefined));
     expect(await load(discord.fetchImpl)).toEqual(TEXT_LEG_ICONS);
     expect(discord.calls.filter((c) => c.path === path)).toHaveLength(1);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0]![0])).toContain(String(status));
-    expect(String(warn.mock.calls[0]![0])).not.toContain('secret-token');
+    const logged = warn.mock.calls.map((args: unknown[]) => String(args[0])).join('\n');
+    expect(logged).toContain(reason);
+    expect(logged).not.toContain('secret-token');
   });
 
   it('falls back to text for all three when the last upload fails', async () => {
@@ -118,10 +121,32 @@ describe('loadLegIcons', () => {
 
   it('keeps a token with a line break in it out of the log', async () => {
     // Real fetch: it rejects the header before connecting and quotes the value in its error.
-    const icons = await loadLegIcons({ botToken: 'first-half\nsecond-half', apiBase: 'http://127.0.0.1:1' });
+    const rest = new DiscordRest({ botToken: 'first-half\nsecond-half', apiBase: 'http://127.0.0.1:1', store: pauseStore() });
+    const icons = await loadLegIcons({ rest });
     expect(icons).toEqual(TEXT_LEG_ICONS);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]![0])).not.toMatch(/first-half|second-half/);
+  });
+
+  it('makes the poster wait out a ban it ran into', async () => {
+    const ban = () => Response.json({ retry_after: 600 }, { status: 429 });
+    const discord = fakeDiscord([], (c) => (c.path === '/applications/@me' ? ban() : undefined));
+    const rest = fakeRest(discord.fetchImpl, { apiBase: API });
+    expect(await loadLegIcons({ rest })).toEqual(TEXT_LEG_ICONS);
+
+    const sleeps: number[] = [];
+    const poster = new DiscordPoster({
+      rest,
+      channelId: '1',
+      minGapMs: 0,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+        throw new Error('stop here'); // the wait is the point, not the post after it
+      },
+    });
+    await expect(poster.post({ content: 'x' })).rejects.toThrow('stop here');
+    expect(sleeps[0]).toBeGreaterThan(599_000);
+    expect(discord.calls).toHaveLength(1);
   });
 
   it('gives up when Discord hangs', async () => {
@@ -143,16 +168,5 @@ describe('LEG_ICON_PNG', () => {
     expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
     expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([128, 128]);
     expect(png.length).toBeLessThan(256 * 1024);
-  });
-});
-
-describe('shouldLoadLegIcons', () => {
-  it.each([
-    ['posting is off', false, 0, false],
-    ['a rate-limit pause is active', true, 1001, false],
-    ['the pause has expired', true, 999, true],
-    ['there is no pause', true, 0, true],
-  ])('when %s', (_label, postingEnabled, pausedUntilMs, expected) => {
-    expect(shouldLoadLegIcons(postingEnabled, pausedUntilMs, 1000)).toBe(expected);
   });
 });

@@ -23,6 +23,8 @@ export interface KalshiClientOptions {
   apiKeyId: string;
   privateKeyPem: string;
   maxRetries?: number;
+  /** Give up on one request after this long. Default: no limit. */
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -48,6 +50,7 @@ export class KalshiClient {
   private readonly key: KeyObject;
   private readonly apiKeyId: string;
   private readonly maxRetries: number;
+  private readonly timeoutMs?: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: KalshiClientOptions) {
@@ -56,6 +59,7 @@ export class KalshiClient {
     this.key = loadPrivateKey(opts.privateKeyPem);
     this.apiKeyId = opts.apiKeyId;
     this.maxRetries = opts.maxRetries ?? 6;
+    this.timeoutMs = opts.timeoutMs;
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
@@ -71,7 +75,10 @@ export class KalshiClient {
       const headers = buildAuthHeaders(this.key, this.apiKeyId, 'GET', signPath);
       let res: Response;
       try {
-        res = await this.fetchImpl(url, { headers: { ...headers, Accept: 'application/json' } });
+        res = await this.fetchImpl(url, {
+          headers: { ...headers, Accept: 'application/json' },
+          signal: this.timeoutMs === undefined ? undefined : AbortSignal.timeout(this.timeoutMs),
+        });
       } catch (err) {
         if (attempt >= this.maxRetries) throw err;
         const delay = backoffMs(attempt++);
