@@ -230,7 +230,7 @@ export class Classifier {
       });
     }
 
-    const category = series?.category ?? market.category ?? '';
+    const category = series?.category ?? '';
     const isSportCategory = category.toLowerCase() === SPORTS_CATEGORY;
 
     let sport: string;

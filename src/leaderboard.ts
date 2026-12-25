@@ -1,6 +1,7 @@
 import type { BetTrackerDb, LeaderboardRow } from './db/index.js';
 import type { DiscordPoster } from './discord/poster.js';
 import { leaderboardEmbed } from './discord/embeds.js';
+import { runInBackground } from './background.js';
 import { log } from './log.js';
 
 export function computeLeaderboard(db: BetTrackerDb): LeaderboardRow[] {
@@ -33,7 +34,7 @@ export class LeaderboardService {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.postNow();
+      runInBackground('leaderboard post', () => this.postNow());
     }, this.debounceMs);
   }
 

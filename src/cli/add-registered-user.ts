@@ -80,18 +80,14 @@ async function storeUser(cfg: Config, db: BetTrackerDb, input: AddRegisteredUser
       apiKeyId: input.apiKeyId.trim(),
       privateKeyPem: pem,
       maxRetries: 1,
-      fetchImpl: (url, init) => {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 20_000);
-        return fetch(url, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(timer));
-      },
+      timeoutMs: 20_000,
     });
     await client.getBalance();
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     const readable = /DECODER routines::unsupported/.test(detail)
       ? 'The pasted key lost its line breaks and could not be read.'
-      : err instanceof Error && err.name === 'AbortError'
+      : err instanceof Error && err.name === 'TimeoutError'
         ? 'Kalshi did not answer within 20 seconds.'
         : detail;
     console.error(`That key was not stored. ${readable}`);

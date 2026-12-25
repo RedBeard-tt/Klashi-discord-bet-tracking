@@ -2,20 +2,18 @@
  * End-to-end verification: boots the real compiled app (dist/index.js) as a child
  * process against local mock Kalshi REST + WS servers and a mock Discord API.
  * Proves: startup backfill -> post, live WS fill -> post under 2s, settlement ->
- * WIN post + debounced leaderboard, lost parlay -> one bracket per leg. Run `npm run build` first (npm test does not
- * depend on dist; this file skips itself if dist is missing).
+ * WIN post + debounced leaderboard, lost parlay -> one bracket per leg. `npm test` builds
+ * dist first.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket as ServerSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-
-const distExists = existsSync(join(process.cwd(), 'dist', 'index.js'));
 
 const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
   type: 'pkcs8',
@@ -27,7 +25,7 @@ interface DiscordPost {
   at: number;
 }
 
-describe.skipIf(!distExists)('end-to-end (mocked Kalshi + Discord)', () => {
+describe('end-to-end (mocked Kalshi + Discord)', () => {
   let restServer: Server;
   let discordServer: Server;
   let wsServer: WebSocketServer;

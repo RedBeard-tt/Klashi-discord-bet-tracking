@@ -2,6 +2,7 @@
 import { loadConfig } from '../config.js';
 import { BetTrackerDb } from '../db/index.js';
 import { DiscordPoster } from '../discord/poster.js';
+import { DiscordRest } from '../discord/rest.js';
 import { LeaderboardService, computeLeaderboard } from '../leaderboard.js';
 import { formatMicroUsd } from '../money.js';
 
@@ -14,7 +15,10 @@ for (const r of rows) {
   console.log(`  ${r.user_name}: ${r.wins}W-${r.losses}L${r.pushes ? `-${r.pushes}P` : ''} net ${formatMicroUsd(r.net_micro)}`);
 }
 
-const poster = new DiscordPoster({ botToken: cfg.discordBotToken, channelId: cfg.discordChannelId });
+const poster = new DiscordPoster({
+  rest: new DiscordRest({ botToken: cfg.discordBotToken, apiBase: cfg.discordApiBase, store: db }),
+  channelId: cfg.discordChannelId,
+});
 const service = new LeaderboardService(db, poster);
 const id = await service.postNow();
 db.close();

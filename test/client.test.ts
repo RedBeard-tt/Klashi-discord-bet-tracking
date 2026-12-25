@@ -14,7 +14,7 @@ function makeClient(handler: (url: URL, attempt: number) => Response | Promise<R
     apiKeyId: 'k',
     privateKeyPem: pem,
     maxRetries: 3,
-    fetchImpl: (async (input: RequestInfo | URL) => {
+    fetchImpl: (async (input: string | URL | Request) => {
       calls++;
       return handler(new URL(String(input)), calls);
     }) as typeof fetch,

@@ -1,5 +1,6 @@
 import { log } from '../log.js';
 import { LEG_ICON_PNG } from './legIconImages.js';
+import type { DiscordRest } from './rest.js';
 
 /** What a card prints in front of each leg of a lost parlay. */
 export interface LegIcons {
@@ -12,38 +13,23 @@ export interface LegIcons {
 export const TEXT_LEG_ICONS: LegIcons = { hit: '[\u2713]', miss: '[x]', open: '[-]' };
 
 /**
- * Skip the emoji calls while posting is off, or while Discord has the bot paused.
- * Calling during a ban extends it. The next boot tries again.
- */
-export function shouldLoadLegIcons(postingEnabled: boolean, pausedUntilMs: number, nowMs: number): boolean {
-  return postingEnabled && !(pausedUntilMs > nowMs);
-}
-
-/**
  * Message tags for the three leg images. They are emojis owned by the bot's own
- * Discord app, found by name, and uploaded only when missing. Any failure returns
- * the text marks for all three, so a card never mixes the two. Never throws.
+ * Discord app, found by name, and uploaded only when missing. Any failure, a rate-limit
+ * pause included, returns the text marks for all three until the next boot, so a card
+ * never mixes the two. Never throws.
  */
 export async function loadLegIcons(opts: {
-  botToken: string;
-  apiBase: string;
-  fetchImpl?: typeof fetch;
+  rest: DiscordRest;
   /** One budget for every call together, so a slow Discord cannot hold up startup. */
   timeoutMs?: number;
 }): Promise<LegIcons> {
-  const base = opts.apiBase.replace(/\/$/, '');
-  const fetchImpl = opts.fetchImpl ?? fetch;
   const signal = AbortSignal.timeout(opts.timeoutMs ?? 10_000);
 
   const call = async (path: string, body?: unknown): Promise<unknown> => {
-    const res = await fetchImpl(`${base}${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: `Bot ${opts.botToken}`, 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    });
-    if (!res.ok) throw new Error(`Discord answered ${res.status}`);
-    return res.json();
+    const reply = await opts.rest.call(path, { body, signal });
+    if (reply.limited) throw new Error('Discord rate limit');
+    if (!reply.res.ok) throw new Error(`Discord answered ${reply.res.status}`);
+    return reply.res.json();
   };
 
   try {
@@ -64,9 +50,7 @@ export async function loadLegIcons(opts: {
     const open = await tag('leg_open');
     return { hit, miss, open };
   } catch (err) {
-    // fetch quotes a malformed Authorization header in its error, token included.
-    const reason = String(err).replaceAll(opts.botToken, '[token]');
-    log.warn(`parlay leg images unavailable, cards use text brackets: ${reason}`);
+    log.warn('parlay leg images unavailable, cards use text brackets', { error: String(err) });
     return TEXT_LEG_ICONS;
   }
 }

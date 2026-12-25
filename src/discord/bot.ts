@@ -17,6 +17,7 @@ import {
   type ModalSubmitInteraction,
 } from 'discord.js';
 import { KalshiClient } from '../kalshi/client.js';
+import { runInBackground } from '../background.js';
 import { log } from '../log.js';
 import type { DiscordEmbed, DiscordMessage } from './embeds.js';
 
@@ -488,25 +489,21 @@ export class TrackerBot {
     // exception exits the process. discord.js emits here for every gateway and REST
     // problem, so without this a refused login takes the whole tracker down.
     client.on(Events.Error, (err: unknown) =>
-      log.warn(`discord gateway client error: ${err instanceof Error ? err.message : String(err)}`, {
+      log.warn('discord gateway client error', {
         error: String(err),
       }),
     );
     client.on(Events.ShardError, (err: unknown, shardId: number) =>
-      log.warn(`discord shard ${shardId} error: ${err instanceof Error ? err.message : String(err)}`, {
+      log.warn(`discord shard ${shardId} error`, {
         shardId,
         error: String(err),
       }),
     );
     client.once(Events.ClientReady, (ready) => {
-      void this.registerCommands(ready).catch((err) =>
-        log.warn(`slash command registration failed: ${err instanceof Error ? err.message : String(err)}`, {
-          error: String(err),
-        }),
-      );
+      runInBackground('slash command registration', () => this.registerCommands(ready));
     });
     client.on(Events.InteractionCreate, (interaction) =>
-      void this.route(interaction).catch((err) => log.error('interaction handler failed', { error: String(err) })),
+      runInBackground('interaction handler', () => this.route(interaction)),
     );
   }
 
@@ -526,10 +523,8 @@ export class TrackerBot {
         log.info('discord gateway connected');
         return;
       } catch (err) {
-        // The reason belongs in the message text: the Railway phone view hides the
-        // structured fields, and this is the only place that says why commands are dead.
         const reason = err instanceof Error ? err.message : String(err);
-        log.warn(`discord gateway login failed (attempt ${attempt + 1}): ${reason}`, {
+        log.warn(`discord gateway login failed (attempt ${attempt + 1})`, {
           attempt,
           error: reason,
         });
@@ -547,21 +542,17 @@ export class TrackerBot {
     }
   }
 
-  private loginOnce(client: Client): Promise<string> {
+  private async loginOnce(client: Client): Promise<string> {
     const timeoutMs = this.opts.loginAttemptTimeoutMs ?? 20_000;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`discord gateway login timed out after ${timeoutMs}ms`)), timeoutMs);
-      client.login(this.opts.botToken).then(
-        (token) => {
-          clearTimeout(timer);
-          resolve(token);
-        },
-        (err: unknown) => {
-          clearTimeout(timer);
-          reject(err);
-        },
-      );
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`discord gateway login timed out after ${timeoutMs}ms`)), timeoutMs);
     });
+    try {
+      return await Promise.race([client.login(this.opts.botToken), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async registerCommands(client: Client<true>): Promise<void> {
