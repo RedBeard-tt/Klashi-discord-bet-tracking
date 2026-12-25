@@ -25,6 +25,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
   image:
     # Railway builds this Dockerfile. A failure here is a failed deploy.
     runs-on: ubuntu-latest
