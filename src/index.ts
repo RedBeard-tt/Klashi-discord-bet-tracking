@@ -9,17 +9,9 @@ import type { NormalizedFill } from './kalshi/types.js';
 import { Classifier, parlayReadyToPost, parlayRetryDelayMs, type ClassifierClient, type MarketInfo } from './classify/index.js';
 import { DiscordPoster } from './discord/poster.js';
 import { DiscordRest } from './discord/rest.js';
-import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, settlementEmbed, userBetsEmbed } from './discord/embeds.js';
+import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, userBetsEmbed } from './discord/embeds.js';
 import { loadLegIcons, TEXT_LEG_ICONS, type LegIcons } from './discord/legIcons.js';
-import {
-  anyLegMark,
-  isParlayLoss,
-  legsFromStored,
-  marksForStoredLegs,
-  tickersMissingSettlement,
-  withComponentSettlements,
-  type LegMark,
-} from './parlayLegs.js';
+import { postResult } from './postResult.js';
 import { announceFeatureDeploy } from './releaseNote.js';
 import { importOpenPositions, type ImportedBet } from './importPositions.js';
 import { Reconciler } from './reconcile/index.js';
@@ -450,65 +442,16 @@ class App implements TrackerController {
   }
 
   private async postSettlement(bet: BetRow): Promise<void> {
-    if (!this.db.claimResultPost(bet.order_id)) return;
-    try {
-      const market = await this.classifier.classifyMarket(bet.market_ticker);
-      const marks = await this.parlayLossMarks(bet, market);
-      const id = await this.poster.post(settlementEmbed(bet, market, marks, this.legIcons));
-      if (id === null) {
-        this.db.releaseResultPost(bet.order_id);
-        log.error('settlement post was not accepted', { user: bet.user_name, orderId: bet.order_id });
-        return;
-      }
-      this.db.markResultPosted(bet.order_id);
-    } catch (err) {
-      this.db.releaseResultPost(bet.order_id);
-      throw err;
-    }
-  }
-
-  /**
-   * Fresh GET of the parlay ticker so a settled loss can mark each pick.
-   * Live combo payloads omit each leg's settlement value, so a missing value
-   * is filled from the component markets. A failed read is logged and the
-   * unmarked card still posts. Nothing is written back to the market cache.
-   */
-  private async parlayLossMarks(bet: BetRow, market: MarketInfo): Promise<Array<LegMark | null> | undefined> {
-    if (!isParlayLoss(bet, market)) return undefined;
-    const pipeline = this.manager.get(bet.user_name);
-    if (!pipeline) {
-      log.error(`parlay leg results skipped, no live Kalshi client for ${bet.market_ticker}`, {
-        user: bet.user_name,
-        orderId: bet.order_id,
-      });
-      return undefined;
-    }
-    try {
-      const { market: fresh } = await pipeline.client.getMarket(bet.market_ticker);
-      let legs = fresh.mve_selected_legs?.length ? fresh.mve_selected_legs : legsFromStored(market.comboLegs);
-      const missing = tickersMissingSettlement(market.comboLegs, legs);
-      if (missing.length > 0) {
-        try {
-          const components = await pipeline.client.getMarketsByTickers(missing);
-          legs = withComponentSettlements(legs, components);
-        } catch (err) {
-          log.error(`parlay leg component results failed for ${bet.market_ticker}`, {
-            user: bet.user_name,
-            orderId: bet.order_id,
-            error: String(err),
-          });
-        }
-      }
-      const marks = marksForStoredLegs(market.comboLegs, legs);
-      return anyLegMark(marks) ? marks : undefined;
-    } catch (err) {
-      log.error(`parlay leg results failed for ${bet.market_ticker}`, {
-        user: bet.user_name,
-        orderId: bet.order_id,
-        error: String(err),
-      });
-      return undefined;
-    }
+    await postResult(
+      {
+        db: this.db,
+        classifier: this.classifier,
+        poster: this.poster,
+        legIcons: this.legIcons,
+        client: this.manager.get(bet.user_name)?.client,
+      },
+      bet,
+    );
   }
 
   /**

@@ -3,10 +3,17 @@ import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import DatabaseCtor, { type Database } from 'better-sqlite3';
 import { migrate } from './migrations.js';
-import { CC_PER_CONTRACT, MICRO_PER_CENT, proportionalShare } from '../money.js';
+import {
+  CC_PER_CONTRACT,
+  MICRO_PER_CENT,
+  centsToMicro,
+  formatCc,
+  parseCountToCc,
+  parseDollarsToMicro,
+  proportionalShare,
+} from '../money.js';
 import type { ComboLeg, MarketCache, MarketInfo } from '../classify/index.js';
 import type { NormalizedFill, RestSettlement } from '../kalshi/types.js';
-import { centsToMicro, parseDollarsToMicro } from '../money.js';
 import { decryptSecret, encryptSecret } from '../crypto.js';
 import { log } from '../log.js';
 
@@ -583,8 +590,23 @@ export class BetTrackerDb implements MarketCache {
 
   applySettlement(s: RestSettlement, userName: string): SettlementResult {
     return this.db.transaction((): SettlementResult => {
-      const valueMicro = s.value === null || s.value === undefined ? null : centsToMicro(s.value);
-      const inserted = this.db
+      if (!this.recordSettlement(s, userName)) return { inserted: false, gradedBets: [] };
+      const graded = this.gradeOpenBets(s, userName);
+
+      // advance this user's cursor with a 60s overlap window; PK dedupes replays
+      const settledSec = Math.floor(Date.parse(s.settled_time) / 1000);
+      if (Number.isFinite(settledSec)) {
+        const next = Math.max(this.getSettlementsCursorTs(userName), settledSec - 60);
+        this.setSettlementsCursorTs(userName, next);
+      }
+      return { inserted: true, gradedBets: graded };
+    })();
+  }
+
+  /** False when this settlement was already stored. */
+  private recordSettlement(s: RestSettlement, userName: string): boolean {
+    return (
+      this.db
         .prepare(
           `INSERT OR IGNORE INTO settlements (user_name, ticker, settled_time, event_ticker, market_result, value_micro,
              revenue_micro, fee_micro, raw_json, seen_at, matched_bets)
@@ -596,46 +618,111 @@ export class BetTrackerDb implements MarketCache {
           s.settled_time,
           s.event_ticker,
           s.market_result,
-          valueMicro,
+          settlementValueMicro(s),
           centsToMicro(s.revenue),
           parseDollarsToMicro(s.fee_cost),
           JSON.stringify(s),
           Date.now(),
-        ).changes;
-      if (inserted === 0) return { inserted: false, gradedBets: [] };
+        ).changes > 0
+    );
+  }
 
-      const openBets = this.db
-        .prepare(`SELECT * FROM bets WHERE user_name = ? AND market_ticker = ? AND status = 'open' AND open_qty_cc > 0`)
-        .all(userName, s.ticker) as BetRow[];
+  private openBetsOn(userName: string, ticker: string): BetRow[] {
+    return this.db
+      .prepare(`SELECT * FROM bets WHERE user_name = ? AND market_ticker = ? AND status = 'open' AND open_qty_cc > 0`)
+      .all(userName, ticker) as BetRow[];
+  }
 
-      const graded: BetRow[] = [];
-      const now = Date.now();
-      for (const bet of openBets) {
-        const payoutPerContractMicro = payoutPerContract(s.market_result, bet.side, valueMicro);
-        const proceeds = proceedsMicro(payoutPerContractMicro, bet.open_qty_cc);
-        const closedBefore = bet.qty_cc - bet.open_qty_cc;
-        // remaining cost = total minus what earlier partial closes attributed (telescoping)
-        const attributedCost = bet.cost_micro - proportionalShare(bet.cost_micro, closedBefore, bet.qty_cc);
-        const newRealized = bet.realized_pnl_micro + proceeds - attributedCost;
-        const status = terminalStatus(newRealized - bet.fees_micro, true);
-        this.db
-          .prepare(`UPDATE bets SET open_qty_cc = 0, realized_pnl_micro = ?, status = ?, settled_at = ? WHERE order_id = ?`)
-          .run(newRealized, status, now, bet.order_id);
-        graded.push(this.getBet(bet.order_id)!);
-      }
-
+  private gradeOpenBets(s: RestSettlement, userName: string): BetRow[] {
+    const graded: BetRow[] = [];
+    const now = Date.now();
+    for (const bet of this.openBetsOn(userName, s.ticker)) {
+      const proceeds = proceedsMicro(payoutPerContract(s.market_result, bet.side, settlementValueMicro(s)), bet.open_qty_cc);
+      const closedBefore = bet.qty_cc - bet.open_qty_cc;
+      // remaining cost = total minus what earlier partial closes attributed (telescoping)
+      const attributedCost = bet.cost_micro - proportionalShare(bet.cost_micro, closedBefore, bet.qty_cc);
+      const newRealized = bet.realized_pnl_micro + proceeds - attributedCost;
+      const status = terminalStatus(newRealized - bet.fees_micro, true);
       this.db
-        .prepare('UPDATE settlements SET matched_bets = ? WHERE user_name = ? AND ticker = ? AND settled_time = ?')
-        .run(graded.length, userName, s.ticker, s.settled_time);
+        .prepare(`UPDATE bets SET open_qty_cc = 0, realized_pnl_micro = ?, status = ?, settled_at = ? WHERE order_id = ?`)
+        .run(newRealized, status, now, bet.order_id);
+      graded.push(this.getBet(bet.order_id)!);
+    }
+    this.db
+      .prepare('UPDATE settlements SET matched_bets = ? WHERE user_name = ? AND ticker = ? AND settled_time = ?')
+      .run(graded.length, userName, s.ticker, s.settled_time);
+    return graded;
+  }
 
-      // advance this user's cursor with a 60s overlap window; PK dedupes replays
-      const settledSec = Math.floor(Date.parse(s.settled_time) / 1000);
-      if (Number.isFinite(settledSec)) {
-        const next = Math.max(this.getSettlementsCursorTs(userName), settledSec - 60);
-        this.setSettlementsCursorTs(userName, next);
+  hasBetOn(userName: string, ticker: string): boolean {
+    return this.db.prepare('SELECT 1 FROM bets WHERE user_name = ? AND market_ticker = ? LIMIT 1').get(userName, ticker) !== undefined;
+  }
+
+  /**
+   * Record a market that settled before this user was tracked, by running its fills
+   * through the same steps a live bet takes. The settlement's own totals are not used
+   * for money: Kalshi settles the net position, so they miss an early sale or a hedge.
+   * They only confirm that no fill is missing. The bets are marked posted, so only
+   * their results go out. A market that already has a bet is left alone.
+   */
+  importClosedMarket(userName: string, s: RestSettlement, fills: NormalizedFill[]): BetRow[] {
+    return this.db.transaction((): BetRow[] => {
+      if (this.hasBetOn(userName, s.ticker)) return [];
+
+      let unmatchedSellCc = 0;
+      for (const fill of [...fills].sort((a, b) => a.tsMs - b.tsMs)) {
+        unmatchedSellCc += this.processFill(fill).unmatchedSellCc;
       }
-      return { inserted: true, gradedBets: graded };
+      const heldCc = this.openBetsOn(userName, s.ticker).reduce(
+        (sum, bet) => sum + (bet.side === 'yes' ? bet.open_qty_cc : -bet.open_qty_cc),
+        0,
+      );
+      const settledCc = parseCountToCc(s.yes_count_fp) - parseCountToCc(s.no_count_fp);
+      if (unmatchedSellCc > 0 || heldCc !== settledCc) {
+        throw new FillsDoNotMatchError(s.ticker, heldCc, settledCc);
+      }
+
+      this.recordSettlement(s, userName);
+      this.gradeOpenBets(s, userName);
+      this.db
+        .prepare('UPDATE bets SET posted_at = ?, settled_at = ? WHERE user_name = ? AND market_ticker = ?')
+        .run(Date.now(), Date.parse(s.settled_time), userName, s.ticker);
+      return this.db
+        .prepare('SELECT * FROM bets WHERE user_name = ? AND market_ticker = ? ORDER BY first_fill_ts_ms, order_id')
+        .all(userName, s.ticker) as BetRow[];
     })();
+  }
+
+  /** What `importClosedMarket` would record. Nothing is kept. */
+  previewClosedMarket(userName: string, s: RestSettlement, fills: NormalizedFill[]): BetRow[] {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      return this.importClosedMarket(userName, s, fills);
+    } finally {
+      this.db.exec('ROLLBACK');
+    }
+  }
+
+  countBets(): { finished: number; open: number; settlements: number } {
+    return this.db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM bets WHERE status != 'open') AS finished,
+                (SELECT COUNT(*) FROM bets WHERE status = 'open') AS open,
+                (SELECT COUNT(*) FROM settlements) AS settlements`,
+      )
+      .get() as { finished: number; open: number; settlements: number };
+  }
+
+  /**
+   * Delete every finished bet and stored settlement, for a fresh leaderboard. Open bets,
+   * fills, users, and cursors stay. Moving a cursor forward would skip a market that
+   * settled since the last poll and leave its bet open for good.
+   */
+  resetSettled(): { bets: number; settlements: number } {
+    return this.db.transaction(() => ({
+      bets: this.db.prepare(`DELETE FROM bets WHERE status != 'open'`).run().changes,
+      settlements: this.db.prepare('DELETE FROM settlements').run().changes,
+    }))();
   }
 
   // ---------- registered users (self-service Discord registration) ----------
@@ -756,6 +843,18 @@ export class BetTrackerDb implements MarketCache {
       )
       .all() as LeaderboardRow[];
   }
+}
+
+/** The fills Kalshi returned do not explain the position it settled, so no profit can be trusted. */
+export class FillsDoNotMatchError extends Error {
+  constructor(ticker: string, heldCc: number, settledCc: number) {
+    super(`${ticker}: fills leave a net position of ${formatCc(heldCc)}, but Kalshi settled ${formatCc(settledCc)}`);
+    this.name = 'FillsDoNotMatchError';
+  }
+}
+
+function settlementValueMicro(s: RestSettlement): number | null {
+  return s.value === null || s.value === undefined ? null : centsToMicro(s.value);
 }
 
 function payoutPerContract(result: 'yes' | 'no' | 'scalar', side: 'yes' | 'no', valueMicro: number | null): number {

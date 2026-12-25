@@ -276,6 +276,18 @@ user's cursor minus a 5-minute overlap window, paginate fully, feed each fill th
 §5.1 with `source='backfill'` and the user's name. Fill dedupe on `trade_id` makes
 overlap harmless. REST fill rows map to WS shape (REST returns the same core fields).
 
+### 5.5 Bets that settled before tracking (`include-closed-bet`)
+
+Tracking starts at registration, so a bet that had already settled is missed. The
+command reads the user's settlements up to their settlement cursor. For each market they
+held at settlement and have no bet on, one transaction feeds that market's fills through
+§5.1 and grades them with §5.3 step 2, so the bets are the ones a live run would have
+stored. The settlement's cost and `revenue` are not used for profit: Kalshi settles the
+net position, so they miss an early sale or a hedge. They are the cross-check. If the
+net position from the fills is not `yes_count_fp - no_count_fp`, or a sale has no
+matching buy, nothing is written for that market. Cursors do not move, `settled_at` is
+the real settlement time, and only the result cards post.
+
 ## 6. Module boundaries
 
 | Module | Path | Interface (summary) |
@@ -290,6 +302,7 @@ overlap harmless. REST fill rows map to WS shape (REST returns the same core fie
 | Users | `src/userManager.ts` | `UserManager` — starts/stops/replaces per-user pipelines at runtime (env at boot, Discord `/register` at runtime) |
 | Reconciler | `src/reconcile/` | `Reconciler` (per user) — `runOnce()`, interval loop, uses that user's settlements cursor and grades that user's bets, emits `betSettled`, `passComplete(settledCount)` |
 | Leaderboard | `src/leaderboard.ts` | `computeLeaderboard(db)`, `postLeaderboard()`; CLI entry `npm run leaderboard` |
+| Result card | `src/postResult.ts` | `postResult(deps, bet)` claims the bet's one result post, marks a lost parlay's legs, and releases the claim if Discord refuses; used by the tracker and `include-closed-bet` |
 | Orchestrator | `src/index.ts` | per-user wiring (client + listener + reconciler each), per-user startup backfill and first-run cursor init, shared DB/poster/classifier/leaderboard, graceful shutdown of all listeners/reconcilers, ops alerts naming the affected user (disconnect > 2 min posts alert on recovery) |
 
 ## 7. Idempotency & crash-recovery summary
