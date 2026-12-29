@@ -346,7 +346,7 @@ export function importSummaryEmbed(
   userName: string,
   imported: ImportedBet[],
   marketInfoByTicker: Map<string, MarketInfo>,
-  dots: PickDots = FALLBACK_DOTS,
+  dots: PickDots,
 ): DiscordMessage {
   const name = userName?.trim() || 'Someone';
   const lines = imported.map((b) => {
@@ -430,8 +430,8 @@ export function userBetsEmbed(
   userName: string,
   bets: BetRow[],
   marketInfoByTicker: Map<string, MarketInfo>,
-  settledTotals?: { count: number; netMicro: number },
-  dots: PickDots = FALLBACK_DOTS,
+  settledTotals: { count: number; netMicro: number } | undefined,
+  dots: PickDots,
 ): DiscordMessage {
   const name = userName?.trim() || 'Someone';
   const active = bets.filter((b) => b.status === 'open');

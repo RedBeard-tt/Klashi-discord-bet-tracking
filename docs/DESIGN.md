@@ -259,8 +259,10 @@ even after the combo is finalized, so a missing value is filled from
 value gets a gray dot, which covers an unsettled leg and a voided one. Cards are not
 edited later. The reads are not stored. When no leg can be read, every dot is gray.
 
-Every pick has one dot. Its color is how the pick did, not its side, so a NO that was
-right is green:
+Every pick has one dot. Its color is the result, not the side, so a NO that hit is green.
+A parlay leg's color is that leg's own result. A single bet's color follows the card's
+net win or loss, so it always agrees with the title. If part of the bet was sold before
+settlement, that can differ from whether the pick itself was right.
 
 | Dot | Image | Used for |
 |---|---|---|
@@ -313,7 +315,7 @@ the real settlement time, and only the result cards post.
 | Users | `src/userManager.ts` | `UserManager` — starts/stops/replaces per-user pipelines at runtime (env at boot, Discord `/register` at runtime) |
 | Reconciler | `src/reconcile/` | `Reconciler` (per user) — `runOnce()`, interval loop, uses that user's settlements cursor and grades that user's bets, emits `betSettled`, `passComplete(settledCount)` |
 | Leaderboard | `src/leaderboard.ts` | `computeLeaderboard(db)`, `postLeaderboard()`; CLI entry `npm run leaderboard` |
-| Result card | `src/postResult.ts` | `postResult(deps, bet)` claims the bet's one result post, marks a lost parlay's legs, and releases the claim if Discord refuses; used by the tracker and `include-closed-bet` |
+| Result card | `src/postResult.ts` | `postResult(deps, bet)` claims the bet's one result post, fills in a settled parlay's legs, and releases the claim if Discord refuses; used by the tracker and `include-closed-bet` |
 | Orchestrator | `src/index.ts` | per-user wiring (client + listener + reconciler each), per-user startup backfill and first-run cursor init, shared DB/poster/classifier/leaderboard, graceful shutdown of all listeners/reconcilers, ops alerts naming the affected user (disconnect > 2 min posts alert on recovery) |
 
 ## 7. Idempotency & crash-recovery summary

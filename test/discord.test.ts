@@ -469,6 +469,22 @@ describe('leaderboardEmbed', () => {
   });
 });
 
+describe('lists with uploaded dots', () => {
+  it('never cuts an image tag in half', () => {
+    const tag = '<:pick_placed:1234567890123456789>';
+    const dots = { ...DOTS, placed: tag };
+    const tickers = Array.from({ length: 80 }, (_, i) => `MKT-${i}-${'X'.repeat(i)}`);
+    const summary = importSummaryEmbed('TJ', tickers.map((ticker) => ({ ticker, side: 'no', qtyCc: 100, costMicro: 1 })), new Map(), dots);
+    const active = userBetsEmbed('TJ', tickers.map((market_ticker) => bet({ market_ticker })), new Map(), undefined, dots);
+    for (const { description } of [summary.embeds![0]!, active.embeds![0]!]) {
+      expect(description!.length).toBeLessThanOrEqual(4096);
+      expect(description).toMatch(/\u2026and \d+ more$/);
+      expect(description!.split(tag).length).toBeGreaterThan(10);
+      expect(description!.replaceAll(tag, '')).not.toMatch(/[<>]/);
+    }
+  });
+});
+
 describe('importSummaryEmbed', () => {
   it('renders one line per imported bet with side, title, quantity and cost', () => {
     const imported: ImportedBet[] = [
@@ -505,6 +521,7 @@ describe('importSummaryEmbed', () => {
       'TJ',
       [{ ticker: 'KXMVE-LONG', side: 'yes', qtyCc: 1_000, costMicro: 7_500_000 }],
       info,
+      DOTS,
     ).embeds![0]!;
     expect(one.description).toContain('#0');
     expect(one.description).toContain('…and ');
@@ -519,6 +536,7 @@ describe('importSummaryEmbed', () => {
         { ticker: 'KXMVE-LONG', side: 'no', qtyCc: 1_000, costMicro: 7_500_000 },
       ],
       info,
+      DOTS,
     ).embeds![0]!;
     expect(two.description).toContain('…and 1 more');
     expect(two.description).toContain('$7.50');
@@ -533,7 +551,7 @@ describe('importSummaryEmbed', () => {
       qtyCc: 100,
       costMicro: 1_000_000,
     }));
-    const e = importSummaryEmbed('TJ', imported, new Map()).embeds![0]!;
+    const e = importSummaryEmbed('TJ', imported, new Map(), DOTS).embeds![0]!;
     expect(e.description!.length).toBeLessThanOrEqual(4096);
   });
 });
@@ -579,6 +597,8 @@ describe('userBetsEmbed', () => {
       new Map([
         ['KXMVE-LONG', { marketTicker: 'KXMVE-LONG', sport: 'Football', isSport: true, source: 'tags', comboLegs }],
       ]),
+      undefined,
+      DOTS,
     ).embeds![0]!;
     expect(e.description).toContain('#0');
     expect(e.description).toContain('…and ');
@@ -591,7 +611,7 @@ describe('userBetsEmbed', () => {
     const bets: BetRow[] = [
       bet({ order_id: 'won-1', status: 'settled_win', open_qty_cc: 0, realized_pnl_micro: 1_000_000, fees_micro: 0 }),
     ];
-    const e = userBetsEmbed('TJ', bets, new Map(), { count: 40, netMicro: 12_500_000 }).embeds![0]!;
+    const e = userBetsEmbed('TJ', bets, new Map(), { count: 40, netMicro: 12_500_000 }, DOTS).embeds![0]!;
     expect(e.description).toContain('**40** settled');
     expect(e.description).toContain('net +$12.50');
   });
@@ -600,7 +620,7 @@ describe('userBetsEmbed', () => {
     const bets: BetRow[] = Array.from({ length: 300 }, (_, i) =>
       bet({ order_id: `o${i}`, status: 'open', market_ticker: `MKT-${i}` }),
     );
-    const e = userBetsEmbed('TJ', bets, new Map()).embeds![0]!;
+    const e = userBetsEmbed('TJ', bets, new Map(), undefined, DOTS).embeds![0]!;
     expect(e.description!.length).toBeLessThanOrEqual(4096);
     expect(e.description).toContain('more');
   });

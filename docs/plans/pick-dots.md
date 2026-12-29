@@ -22,6 +22,7 @@ Every dot has the same light gray outline. YES and NO share the dots, and the wo
 | Gray | No result yet |
 
 The color is the result of the pick, not of the market: a NO pick that was right is green.
+A single bet follows the card's net win or loss. If part of it was sold before settlement, that can differ from whether the pick was right.
 
 | Where | Dot |
 |---|---|
