@@ -5,7 +5,7 @@ import { describeMarket, looksLikeTicker } from '../marketLine.js';
 import { formatCc, formatMicroUsd, formatPriceMicro, proportionalShare, WIN_PAYOUT_MICRO_PER_CC } from '../money.js';
 import { netPnlMicro } from '../db/index.js';
 import type { LegMark } from '../parlayLegs.js';
-import { TEXT_LEG_ICONS, type LegIcons } from './legIcons.js';
+import { FALLBACK_DOTS, type PickDots } from './pickDots.js';
 
 /**
  * Discord embed builders. Limits enforced per
@@ -35,8 +35,6 @@ const COLOR_GREY = 9807270;
 const COLOR_GOLD = 15844367;
 const COLOR_ORANGE = 15105570;
 
-const YES_EMOJI = '\u{1F7E2}'; // green circle
-const NO_EMOJI = '\u{1F534}'; // red circle
 const WIN_EMOJI = '\u2705'; // check mark
 const LOSS_EMOJI = '\u274C'; // cross mark
 const PUSH_EMOJI = '\u2796'; // heavy minus (voided / push)
@@ -170,42 +168,44 @@ function marketQuestion(
   );
 }
 
-function pickLine(side: 'yes' | 'no', text: string, icon?: string): string {
-  const emoji = side === 'yes' ? YES_EMOJI : NO_EMOJI;
-  const line = `${emoji} **${side.toUpperCase()}** ${DOT} ${text}`;
-  return icon ? `${icon} ${line}` : line;
+function pickLine(side: 'yes' | 'no', text: string, dot: string): string {
+  return `${dot} **${side.toUpperCase()}** ${DOT} ${text}`;
 }
 
 /**
  * The human-readable picks block shared by the new-bet and settlement embeds.
  * Combo markets render one line per leg; single markets render one line for the
- * market question tagged with the side actually bet. When marks are given every
- * leg gets an icon, and a leg with no clear result gets the open one.
+ * market question tagged with the side actually bet. `dotFor` gets the leg's index,
+ * or null for a single market.
  */
 function picksBlock(
   bet: BetRow,
   market: MarketInfo | undefined,
-  legMarks?: Array<LegMark | null>,
-  legIcons: LegIcons = TEXT_LEG_ICONS,
+  dotFor: (leg: number | null) => string,
 ): { text: string; combo: boolean } {
   const legs = comboLegsOf(market);
   if (legs) {
     return {
       text: clipLegBlock(
-        legs.map((l, i) => pickLine(l.side, l.text, legMarks && legIcons[legMarks[i] ?? 'open'])),
+        legs.map((l, i) => pickLine(l.side, l.text, dotFor(i))),
         PICKS_MAX,
       ),
       combo: true,
     };
   }
-  return { text: pickLine(bet.side, marketQuestion(bet.side, bet.market_ticker, market)), combo: false };
+  return { text: pickLine(bet.side, marketQuestion(bet.side, bet.market_ticker, market), dotFor(null)), combo: false };
 }
 
-export function newBetEmbed(bet: BetRow, market: MarketInfo | undefined, opts: { backfilled?: boolean } = {}): DiscordMessage {
+export function newBetEmbed(
+  bet: BetRow,
+  market: MarketInfo | undefined,
+  opts: { backfilled?: boolean; dots?: PickDots } = {},
+): DiscordMessage {
+  const { placed } = opts.dots ?? FALLBACK_DOTS;
   const avgPriceMicro = bet.qty_cc > 0 ? Math.round((bet.cost_micro * 100) / bet.qty_cc) : 0;
   const stake = bet.cost_micro + bet.fees_micro;
   const toWin = bet.qty_cc * 10_000 - bet.cost_micro; // payout - cost, excl. fees
-  const { text: picks, combo } = picksBlock(bet, market);
+  const { text: picks, combo } = picksBlock(bet, market, () => placed);
 
   // For a combo the leg lines already carry per-leg sides, so the size line names
   // the side of the position as a whole; single markets already showed it above.
@@ -240,7 +240,7 @@ export function settlementEmbed(
   bet: BetRow,
   market: MarketInfo | undefined,
   legMarks?: Array<LegMark | null>,
-  legIcons: LegIcons = TEXT_LEG_ICONS,
+  dots: PickDots = FALLBACK_DOTS,
 ): DiscordMessage {
   const net = netPnlMicro(bet);
   const won = bet.status === 'settled_win' || bet.status === 'closed_early_win';
@@ -250,9 +250,12 @@ export function settlementEmbed(
   const netStr = signedUsd(net);
 
   const outcome = push ? `${name} pushed` : won ? `${name} won ${netStr}` : `${name} lost ${netStr}`;
-  // Marks belong on a settled parlay loss only. Wins, voids, and early closes keep the plain pick lines.
-  const marks = bet.status === 'settled_loss' ? legMarks : undefined;
-  const { text: picks } = picksBlock(bet, market, marks, legIcons);
+  // A void or an early sale has no hit or miss. A single market has the card's own result.
+  const { text: picks } = picksBlock(bet, market, (leg) => {
+    if (bet.status !== 'settled_win' && bet.status !== 'settled_loss') return dots.open;
+    if (leg === null) return won ? dots.hit : dots.miss;
+    return dots[legMarks?.[leg] ?? 'open'];
+  });
 
   const embed: DiscordEmbed = {
     title: clip(`${outcome}${early ? ' (closed early)' : ''}`, 256),
@@ -335,21 +338,21 @@ export function leaderboardEmbed(rows: LeaderboardRow[]): DiscordMessage {
 
 /**
  * One neutral/blue summary posted when a user's pre-existing open positions are
- * imported as tracked bets (on first-run init or `/sync`). One line per bet: side
- * marker, market title (falling back to the ticker), quantity and cost. The line
+ * imported as tracked bets (on first-run init or `/sync`). One line per bet: empty
+ * dot, side, market title (falling back to the ticker), quantity and cost. The line
  * list is clipped to the 4096-char description limit.
  */
 export function importSummaryEmbed(
   userName: string,
   imported: ImportedBet[],
   marketInfoByTicker: Map<string, MarketInfo>,
+  dots: PickDots = FALLBACK_DOTS,
 ): DiscordMessage {
   const name = userName?.trim() || 'Someone';
   const lines = imported.map((b) => {
-    const emoji = b.side === 'yes' ? YES_EMOJI : NO_EMOJI;
     const info = marketInfoByTicker.get(b.ticker);
     const title = marketQuestion(b.side, b.ticker, info);
-    return `${emoji} **${b.side.toUpperCase()}** ${DOT} ${title} ${DOT} ${formatCc(b.qtyCc)} for ${formatMicroUsd(b.costMicro)}`;
+    return pickLine(b.side, `${title} ${DOT} ${formatCc(b.qtyCc)} for ${formatMicroUsd(b.costMicro)}`, dots.placed);
   });
 
   const embed: DiscordEmbed = {
@@ -367,15 +370,16 @@ function openCostMicro(bet: BetRow): number {
   return proportionalShare(bet.cost_micro, bet.open_qty_cc, bet.qty_cc);
 }
 
-function activeBetLine(bet: BetRow, market: MarketInfo | undefined): string {
-  const emoji = bet.side === 'yes' ? YES_EMOJI : NO_EMOJI;
+function activeBetLine(bet: BetRow, market: MarketInfo | undefined, dot: string): string {
   const openCost = openCostMicro(bet);
   // Potential win mirrors newBetEmbed's "To win" (payout at $1/contract minus cost),
   // but on the still-open quantity only.
   const toWin = bet.open_qty_cc * WIN_PAYOUT_MICRO_PER_CC - openCost;
-  return (
-    `${emoji} **${bet.side.toUpperCase()}** ${DOT} ${marketQuestion(bet.side, bet.market_ticker, market)} ${DOT} ` +
-    `${formatCc(bet.open_qty_cc)} ${DOT} ${formatMicroUsd(openCost)} ${DOT} win +${formatMicroUsd(toWin)}`
+  return pickLine(
+    bet.side,
+    `${marketQuestion(bet.side, bet.market_ticker, market)} ${DOT} ` +
+      `${formatCc(bet.open_qty_cc)} ${DOT} ${formatMicroUsd(openCost)} ${DOT} win +${formatMicroUsd(toWin)}`,
+    dot,
   );
 }
 
@@ -427,6 +431,7 @@ export function userBetsEmbed(
   bets: BetRow[],
   marketInfoByTicker: Map<string, MarketInfo>,
   settledTotals?: { count: number; netMicro: number },
+  dots: PickDots = FALLBACK_DOTS,
 ): DiscordMessage {
   const name = userName?.trim() || 'Someone';
   const active = bets.filter((b) => b.status === 'open');
@@ -443,7 +448,7 @@ export function userBetsEmbed(
   const seq: { text: string; bet: boolean }[] = [];
   if (active.length) {
     seq.push({ text: '**Active**', bet: false });
-    for (const b of active) seq.push({ text: activeBetLine(b, marketInfoByTicker.get(b.market_ticker)), bet: true });
+    for (const b of active) seq.push({ text: activeBetLine(b, marketInfoByTicker.get(b.market_ticker), dots.placed), bet: true });
   }
   if (settled.length) {
     if (seq.length) seq.push({ text: '', bet: false });

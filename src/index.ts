@@ -10,7 +10,7 @@ import { Classifier, parlayReadyToPost, parlayRetryDelayMs, type ClassifierClien
 import { DiscordPoster } from './discord/poster.js';
 import { DiscordRest } from './discord/rest.js';
 import { importSummaryEmbed, newBetEmbed, opsAlertEmbed, userBetsEmbed } from './discord/embeds.js';
-import { loadLegIcons, TEXT_LEG_ICONS, type LegIcons } from './discord/legIcons.js';
+import { loadPickDots, FALLBACK_DOTS, type PickDots } from './discord/pickDots.js';
 import { postResult } from './postResult.js';
 import { announceFeatureDeploy } from './releaseNote.js';
 import { importOpenPositions, type ImportedBet } from './importPositions.js';
@@ -174,8 +174,8 @@ class App implements TrackerController {
   /** How many times a parlay post has already waited for legs. */
   private readonly parlayAttempts = new Map<string, number>();
   private readonly backfilledOrders = new Set<string>();
-  /** Marks for the legs of a lost parlay. Text until the images load at startup. */
-  private legIcons: LegIcons = TEXT_LEG_ICONS;
+  /** The dot in front of each pick. Plain emoji until the images load at startup. */
+  private pickDots: PickDots = FALLBACK_DOTS;
   /** Accounts whose Kalshi key was rejected. They are not started, so one bad key cannot take the process down. */
   private readonly rejectedUsers = new Map<string, 'env' | 'registered'>();
 
@@ -258,8 +258,8 @@ class App implements TrackerController {
       post: (message) => this.poster.post(message),
     });
 
-    // Before any Kalshi pipeline, so the first loss card already has the images.
-    if (this.cfg.discordPostingEnabled) this.legIcons = await loadLegIcons({ rest: this.discord });
+    // Before any Kalshi pipeline, so the first card already has the images.
+    if (this.cfg.discordPostingEnabled) this.pickDots = await loadPickDots({ rest: this.discord });
 
     // Discord gateway first so slash commands work even while Kalshi backfill posts.
     if (this.bot) await this.bot.start();
@@ -427,7 +427,7 @@ class App implements TrackerController {
     }
     this.parlayAttempts.delete(orderId);
     const backfilled = this.backfilledOrders.delete(orderId);
-    const id = await this.poster.post(newBetEmbed(bet, market, { backfilled }));
+    const id = await this.poster.post(newBetEmbed(bet, market, { backfilled, dots: this.pickDots }));
     if (id !== null) {
       this.db.markBetPosted(orderId);
       log.info('new bet posted', { user: bet.user_name, orderId, messageId: id });
@@ -447,7 +447,7 @@ class App implements TrackerController {
         db: this.db,
         classifier: this.classifier,
         poster: this.poster,
-        legIcons: this.legIcons,
+        dots: this.pickDots,
         client: this.manager.get(bet.user_name)?.client,
       },
       bet,
@@ -466,7 +466,7 @@ class App implements TrackerController {
     for (const b of imported) {
       marketInfoByTicker.set(b.ticker, await this.classifier.classifyMarket(b.ticker));
     }
-    await this.poster.post(importSummaryEmbed(userName, imported, marketInfoByTicker));
+    await this.poster.post(importSummaryEmbed(userName, imported, marketInfoByTicker, this.pickDots));
     log.info('posted imported-bets summary', { user: userName, count: imported.length });
     return imported;
   }
@@ -593,7 +593,7 @@ class App implements TrackerController {
         marketInfoByTicker.set(b.market_ticker, await this.classifier.classifyMarket(b.market_ticker));
       }
     }
-    return { name, embed: userBetsEmbed(name, bets, marketInfoByTicker, this.db.getSettledTotals(name)) };
+    return { name, embed: userBetsEmbed(name, bets, marketInfoByTicker, this.db.getSettledTotals(name), this.pickDots) };
   }
 
   async postLeaderboardNow(): Promise<void> {

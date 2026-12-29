@@ -1,5 +1,5 @@
 /**
- * Posts sample versions of the three redesigned embeds to the configured Discord
+ * Posts sample cards to the configured Discord
  * channel so the layout can be judged in situ. Uses fake data - no bet is stored.
  */
 import { loadConfig } from '../src/config.js';
@@ -7,7 +7,7 @@ import { BetTrackerDb } from '../src/db/index.js';
 import { DiscordPoster } from '../src/discord/poster.js';
 import { DiscordRest } from '../src/discord/rest.js';
 import { leaderboardEmbed, newBetEmbed, settlementEmbed } from '../src/discord/embeds.js';
-import { loadLegIcons } from '../src/discord/legIcons.js';
+import { loadPickDots } from '../src/discord/pickDots.js';
 import type { BetRow } from '../src/db/index.js';
 import type { MarketInfo } from '../src/classify/index.js';
 
@@ -15,6 +15,7 @@ const cfg = loadConfig();
 const db = new BetTrackerDb(cfg.dbPath, cfg.encryptionKey); // holds any rate-limit pause
 const rest = new DiscordRest({ botToken: cfg.discordBotToken, apiBase: cfg.discordApiBase, store: db });
 const poster = new DiscordPoster({ rest, channelId: cfg.discordChannelId });
+const dots = await loadPickDots({ rest });
 
 // Real combo title from production (2026-07-07 fill)
 const comboMarket: MarketInfo = {
@@ -45,13 +46,15 @@ const comboBet: BetRow = {
 } as BetRow;
 
 console.log('Posting preview: new bet (combo)...');
-await poster.post(newBetEmbed(comboBet, comboMarket));
+await poster.post(newBetEmbed(comboBet, comboMarket, { dots }));
 
 console.log('Posting preview: settlement win...');
 await poster.post(
   settlementEmbed(
     { ...comboBet, status: 'settled_win', open_qty_cc: 0, realized_pnl_micro: 31_520_100 + 290_100 },
     comboMarket,
+    ['hit', 'hit', 'hit'],
+    dots,
   ),
 );
 
@@ -61,7 +64,7 @@ await poster.post(
     { ...comboBet, status: 'settled_loss', open_qty_cc: 0, realized_pnl_micro: -4_709_900 },
     comboMarket,
     ['hit', 'miss', null],
-    await loadLegIcons({ rest }),
+    dots,
   ),
 );
 

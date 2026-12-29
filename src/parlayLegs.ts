@@ -24,7 +24,7 @@ export function pickedSidePayoutMicro(side: 'yes' | 'no', yesSettlementValueDoll
 
 /**
  * Hit when the picked side paid exactly $1, miss when it paid exactly $0.
- * A void, a partial, or an unreadable value is null, which the card shows as `[-]`.
+ * A void, a partial, or an unreadable value is null, which the card shows as a gray dot.
  */
 export function legMark(side: 'yes' | 'no', yesSettlementValueDollars: unknown): LegMark | null {
   const payout = pickedSidePayoutMicro(side, yesSettlementValueDollars);
@@ -33,9 +33,9 @@ export function legMark(side: 'yes' | 'no', yesSettlementValueDollars: unknown):
   return null;
 }
 
-/** Channel loss cards mark parlay legs. Wins, voids, and early closes do not. */
-export function isParlayLoss(bet: Pick<BetRow, 'status' | 'market_ticker'>, market: MarketInfo | undefined): boolean {
-  if (bet.status !== 'settled_loss') return false;
+/** Result cards fill in each parlay leg on a win or a loss. Voids and early closes do not. */
+export function isSettledParlay(bet: Pick<BetRow, 'status' | 'market_ticker'>, market: MarketInfo | undefined): boolean {
+  if (bet.status !== 'settled_win' && bet.status !== 'settled_loss') return false;
   if ((market?.comboLegs?.length ?? 0) >= 2) return true;
   return isMveTicker(bet.market_ticker);
 }

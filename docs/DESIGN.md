@@ -247,26 +247,37 @@ paginating fully via `cursor`. Per settlement, in one transaction (for that user
 Settlements with no matching open bets are stored, logged, `matched_bets = 0`, not
 posted.
 
-The orchestrator then posts one Discord card per graded bet. On a `settled_loss`
-parlay (`comboLegs` length at least 2, or a `KXMVE` ticker) it reads
-`GET /markets/{ticker}` with that user's client and marks each existing pick line
-`[✓]` when the picked side paid $1 and `[x]` when it paid $0. The picked side's payout is
+The orchestrator then posts one Discord card per graded bet. On a parlay that is
+`settled_win` or `settled_loss` (`comboLegs` length at least 2, or a `KXMVE` ticker) it reads
+`GET /markets/{ticker}` with that user's client and gives each pick line a green dot
+when the picked side paid $1 and a red one when it paid $0. The picked side's payout is
 integer micro-dollars: YES pays the leg's YES settlement, NO pays `$1` minus that.
 Live combo payloads currently omit `mve_selected_legs[].yes_settlement_value_dollars`
 even after the combo is finalized, so a missing value is filled from
 `GET /markets?tickers=` on those component markets (`settlement_value_dollars`, or
 `result` yes/no when that field is empty). A missing, unparseable, or in-between
-value gets `[-]`, which covers an unsettled leg and a voided one. Cards are not
-edited later. The reads are not stored. When no leg can be read, the card posts
-with no marks. Win, void, and early-close cards keep the plain pick
-lines. `/bets` and the leaderboard keep their current one-line and W-L layouts.
+value gets a gray dot, which covers an unsettled leg and a voided one. Cards are not
+edited later. The reads are not stored. When no leg can be read, every dot is gray.
 
-The three marks are images, because Discord cannot color normal text. They are
-emojis owned by the bot's own Discord app (`leg_hit`, `leg_miss`, `leg_open`). Each
+Every pick has one dot. Its color is how the pick did, not its side, so a NO that was
+right is green:
+
+| Dot | Image | Used for |
+|---|---|---|
+| Empty | `pick_placed` | New bet cards, the imported-bets summary, active lines in `/bets` |
+| Green | `pick_hit` | A leg that hit, a single bet that settled as a win |
+| Red | `pick_miss` | A leg that missed, a single bet that settled as a loss |
+| Gray | `pick_open` | A leg with no clear result, a void, an early close |
+
+Settled lines in `/bets` keep ✅ / ❌ / ➖.
+
+The dots are images, because no standard emoji is an empty circle that fills in. They
+are emojis owned by the bot's own Discord app. The older `leg_hit`, `leg_miss`, and
+`leg_open` stay there, because cards already posted use them. Each
 boot lists the app's emojis, uploads any that are missing, and keeps the message tags
 in memory. The calls share one 10-second budget and are skipped while posting is off
-or paused for a rate limit. On any failure all three marks are plain text until the
-next boot. `scripts/make-leg-icons.mjs` draws the art. An uploaded emoji is reused by
+or paused for a rate limit. On any failure all four are plain emoji dots (⚪ 🟢 🔴 ⚫)
+until the next boot. `scripts/make-pick-dots.mjs` draws the art. An uploaded emoji is reused by
 name, so changed art needs new names.
 
 ### 5.4 Backfill (missed fills)

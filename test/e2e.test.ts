@@ -2,7 +2,7 @@
  * End-to-end verification: boots the real compiled app (dist/index.js) as a child
  * process against local mock Kalshi REST + WS servers and a mock Discord API.
  * Proves: startup backfill -> post, live WS fill -> post under 2s, settlement ->
- * WIN post + debounced leaderboard, lost parlay -> one bracket per leg. `npm test` builds
+ * WIN post + debounced leaderboard, won and lost parlays -> one dot per leg. `npm test` builds
  * dist first.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -13,7 +13,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket as ServerSocket } from 'ws';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
   type: 'pkcs8',
@@ -40,6 +40,10 @@ describe('end-to-end (mocked Kalshi + Discord)', () => {
   let discordWaiters: Array<() => void> = [];
 
   const backfillFillTs = Date.now() - 60_000;
+
+  /** The dot in front of each pick on a card. */
+  const dotsOf = (post: DiscordPost): string[] =>
+    post.body.embeds[0].description.split('\n\n')[0].split('\n').map((line: string) => line.split(' ')[0]);
 
   function notifyDiscord(): void {
     const w = discordWaiters;
@@ -82,14 +86,15 @@ describe('end-to-end (mocked Kalshi + Discord)', () => {
       if (p === '/trade-api/v2/portfolio/settlements') return json({ settlements: restSettlements, cursor: '' });
       if (p === '/trade-api/v2/portfolio/positions') return json({ market_positions: [], event_positions: [], cursor: '' });
       if (p === '/trade-api/v2/markets') {
-        const results: Record<string, string> = { 'LEG-A': 'yes', 'LEG-B': 'no', 'LEG-C': '' };
+        const results: Record<string, string> = { 'LEG-A': 'yes', 'LEG-B': 'no', 'LEG-C': '', 'LEG-D': 'yes' };
         const tickers = url.searchParams.get('tickers')!.split(',');
         return json({ markets: tickers.map((ticker) => ({ ticker, result: results[ticker] })), cursor: '' });
       }
       if (p.startsWith('/trade-api/v2/markets/')) {
         const ticker = decodeURIComponent(p.split('/').pop()!);
-        if (ticker === 'KXMVE-E2E') {
-          const legs = ['LEG-A', 'LEG-B', 'LEG-C'].map((leg) => ({
+        const parlays: Record<string, string[]> = { 'KXMVE-LOST': ['LEG-A', 'LEG-B', 'LEG-C'], 'KXMVE-WON': ['LEG-A', 'LEG-D'] };
+        if (parlays[ticker]) {
+          const legs = parlays[ticker].map((leg) => ({
             event_ticker: 'KXNFLGAME-26SEP08',
             market_ticker: leg,
             side: 'yes',
@@ -209,6 +214,8 @@ describe('end-to-end (mocked Kalshi + Discord)', () => {
     expect(embed.title).toContain('placed a bet');
     expect(embed.footer.text).toContain('MKT-BF');
     expect(embed.description).toContain('backfilled');
+    expect(uploadedEmojis).toEqual(['pick_placed', 'pick_hit', 'pick_miss', 'pick_open']);
+    expect(dotsOf(discordPosts[0]!)).toEqual(['<:pick_placed:1>']);
     expect(embed.fields.some((f: any) => f.name === 'Sport')).toBe(false);
   }, 25_000);
 
@@ -269,6 +276,7 @@ describe('end-to-end (mocked Kalshi + Discord)', () => {
     expect(win, 'expected a WIN post').toBeTruthy();
     expect(win!.body.embeds[0].footer.text).toContain('MKT-LIVE');
     expect(win!.body.embeds[0].fields.find((f: any) => f.name === 'Net P&L').value).toBe('+$2.43');
+    expect(dotsOf(win!)).toEqual(['<:pick_hit:2>']);
 
     const lb = discordPosts.filter((p) => p.body.embeds?.[0]?.title?.includes('Leaderboard'));
     expect(lb).toHaveLength(1); // debounced: one leaderboard for the pass
@@ -277,16 +285,21 @@ describe('end-to-end (mocked Kalshi + Discord)', () => {
     expect(fields.find((f: any) => f.name.includes('Player 1')).value).toContain('1W');
   }, 25_000);
 
-  it('marks each leg of a lost parlay', async () => {
+  it.each([
+    { ticker: 'KXMVE-LOST', title: 'lost', result: 'no', revenue: 0, dots: ['<:pick_hit:2>', '<:pick_miss:3>', '<:pick_open:4>'] },
+    { ticker: 'KXMVE-WON', title: 'won', result: 'yes', revenue: 1000, dots: ['<:pick_hit:2>', '<:pick_hit:2>'] },
+  ])('fills in each leg of a $title parlay', async ({ ticker, title, result, revenue, dots }) => {
+    const card = (words: string) =>
+      discordPosts.find((p) => p.body.embeds?.[0]?.footer?.text === ticker && p.body.embeds[0].title.includes(words));
     const now = Date.now();
     wsSocket!.send(
       JSON.stringify({
         type: 'fill',
         sid: 1,
         msg: {
-          trade_id: 'parlay-1',
-          order_id: 'order-parlay',
-          market_ticker: 'KXMVE-E2E',
+          trade_id: `trade-${ticker}`,
+          order_id: `order-${ticker}`,
+          market_ticker: ticker,
           is_taker: true,
           side: 'yes',
           yes_price_dollars: '0.10',
@@ -300,26 +313,22 @@ describe('end-to-end (mocked Kalshi + Discord)', () => {
         },
       }),
     );
-    await waitForDiscordPosts(5, 10_000);
+    await vi.waitFor(() => expect(card('placed a bet')).toBeTruthy(), 10_000);
+    expect(dotsOf(card('placed a bet')!)).toEqual(dots.map(() => '<:pick_placed:1>'));
 
     restSettlements.push({
-      ticker: 'KXMVE-E2E',
+      ticker,
       event_ticker: 'KXMVE',
-      market_result: 'no',
+      market_result: result,
       yes_count_fp: '10.00',
       yes_total_cost_dollars: '1.00',
       no_count_fp: '0.00',
       no_total_cost_dollars: '0.00',
-      revenue: 0,
+      revenue,
       settled_time: new Date().toISOString(),
       fee_cost: '0.00',
     });
-    await waitForDiscordPosts(6, 10_000);
-
-    const loss = discordPosts.find((p) => p.body.embeds?.[0]?.title?.includes('lost'));
-    expect(loss, 'expected a loss post').toBeTruthy();
-    const marks = loss!.body.embeds[0].description.split('\n').map((line: string) => line.split(' ')[0]);
-    expect(marks).toEqual(['<:leg_hit:1>', '<:leg_miss:2>', '<:leg_open:3>']);
-    expect(uploadedEmojis).toEqual(['leg_hit', 'leg_miss', 'leg_open']);
+    await vi.waitFor(() => expect(card(title)).toBeTruthy(), 10_000);
+    expect(dotsOf(card(title)!)).toEqual(dots);
   }, 25_000);
 });

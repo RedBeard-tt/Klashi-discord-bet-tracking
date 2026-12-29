@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anyLegMark,
-  isParlayLoss,
+  isSettledParlay,
   legMark,
   legsFromStored,
   marksForStoredLegs,
@@ -91,7 +91,7 @@ describe('marksForStoredLegs', () => {
   });
 });
 
-describe('isParlayLoss', () => {
+describe('isSettledParlay', () => {
   const market: MarketInfo = {
     marketTicker: 'KXMVE-1',
     sport: 'Other Sports',
@@ -109,17 +109,17 @@ describe('isParlayLoss', () => {
     ...overrides,
   });
 
-  it('is true for a settled parlay loss', () => {
-    expect(isParlayLoss(bet(), market)).toBe(true);
-    expect(isParlayLoss(bet({ market_ticker: 'KXMVE-EMPTY' }), { ...market, comboLegs: [] })).toBe(true);
+  it('is true for a parlay that settled as a win or a loss', () => {
+    expect(isSettledParlay(bet(), market)).toBe(true);
+    expect(isSettledParlay(bet({ status: 'settled_win' }), market)).toBe(true);
+    expect(isSettledParlay(bet({ market_ticker: 'KXMVE-EMPTY' }), { ...market, comboLegs: [] })).toBe(true);
   });
 
-  it('skips wins, voids, early closes, and single markets', () => {
-    expect(isParlayLoss(bet({ status: 'settled_win' }), market)).toBe(false);
-    expect(isParlayLoss(bet({ status: 'voided' }), market)).toBe(false);
-    expect(isParlayLoss(bet({ status: 'closed_early_loss' }), market)).toBe(false);
+  it('skips voids, early closes, and single markets', () => {
+    expect(isSettledParlay(bet({ status: 'voided' }), market)).toBe(false);
+    expect(isSettledParlay(bet({ status: 'closed_early_loss' }), market)).toBe(false);
     expect(
-      isParlayLoss(bet({ market_ticker: 'KXNFLGAME-1' }), {
+      isSettledParlay(bet({ market_ticker: 'KXNFLGAME-1' }), {
         marketTicker: 'KXNFLGAME-1',
         sport: 'Football',
         isSport: true,

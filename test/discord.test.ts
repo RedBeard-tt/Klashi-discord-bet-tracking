@@ -84,7 +84,18 @@ describe('parseComboLegs', () => {
   });
 });
 
+const DOTS = { placed: '<:pick_placed:1>', hit: '<:pick_hit:2>', miss: '<:pick_miss:3>', open: '<:pick_open:4>' };
+/** The first word of each pick line. */
+const dotsOf = (e: { description?: string }) => e.description!.split('\n\n')[0]!.split('\n').map((line) => line.split(' ')[0]);
+
 describe('newBetEmbed', () => {
+  it('puts an empty dot on every pick, whichever side it is', () => {
+    expect(dotsOf(newBetEmbed(bet({ side: 'yes' }), market, { dots: DOTS }).embeds![0]!)).toEqual([DOTS.placed]);
+    expect(dotsOf(newBetEmbed(bet({ side: 'no' }), market, { dots: DOTS }).embeds![0]!)).toEqual([DOTS.placed]);
+    const combo = newBetEmbed(bet({ market_ticker: comboMarket.marketTicker }), comboMarket, { dots: DOTS }).embeds![0]!;
+    expect(dotsOf(combo)).toEqual([DOTS.placed, DOTS.placed, DOTS.placed]);
+  });
+
   it('titles the embed with the user and shows side, quantity, price, and stake', () => {
     const msg = newBetEmbed(bet(), market);
     const e = msg.embeds![0]!;
@@ -323,109 +334,76 @@ describe('settlementEmbed', () => {
     expect(e.description!.split('\n').length).toBeGreaterThanOrEqual(3);
   });
 
-  it('marks each parlay pick on a settled loss and shows a dash for a missing value', () => {
-    const mve: MarketInfo = {
-      marketTicker: 'KXMVE-LOSS',
-      sport: 'Other Sports',
-      isSport: true,
-      source: 'fallback',
-      comboLegs: [
-        { side: 'yes', text: 'Mahomes 2+ passing touchdowns', marketTicker: 'KXLEG-A' },
-        { side: 'yes', text: 'Chiefs moneyline', marketTicker: 'KXLEG-B' },
-        { side: 'no', text: 'Over 47.5', marketTicker: 'KXLEG-C' },
-      ],
-    };
-    const e = settlementEmbed(
-      bet({
-        user_name: 'Travis',
-        market_ticker: mve.marketTicker,
-        status: 'settled_loss',
-        open_qty_cc: 0,
-        realized_pnl_micro: -12_400_000,
-        fees_micro: 0,
-      }),
-      mve,
-      ['hit', 'miss', null],
-    ).embeds![0]!;
-    const lines = e.description!.split('\n');
-    expect(e.title).toBe('Travis lost -$12.40');
-    expect(lines[0]).toBe('[\u2713] 🟢 **YES** · Mahomes 2+ passing touchdowns');
-    expect(lines[1]).toBe('[x] 🟢 **YES** · Chiefs moneyline');
-    expect(lines[2]).toBe('[-] 🔴 **NO** · Over 47.5');
-    expect(e.description).not.toContain('Missed');
+  const parlay = (legs: { side: 'yes' | 'no'; text: string }[]): MarketInfo => ({
+    marketTicker: 'KXMVE-1',
+    sport: 'Other Sports',
+    isSport: true,
+    source: 'fallback',
+    comboLegs: legs.map((leg, i) => ({ ...leg, marketTicker: `KXLEG-${i}` })),
   });
+  const parlayBet = (status: BetRow['status']): BetRow =>
+    bet({ market_ticker: 'KXMVE-1', status, open_qty_cc: 0, realized_pnl_micro: status.endsWith('win') ? 5_000_000 : -5_000_000 });
+  const threeLegs = parlay([
+    { side: 'no', text: 'Leg A' },
+    { side: 'yes', text: 'Leg B' },
+    { side: 'yes', text: 'Leg C' },
+  ]);
 
-  const lostParlay = (legs: { side: 'yes' | 'no'; text: string }[]): [BetRow, MarketInfo] => [
-    bet({ market_ticker: 'KXMVE-LOSS', status: 'settled_loss', open_qty_cc: 0, realized_pnl_micro: -5_000_000 }),
-    {
-      marketTicker: 'KXMVE-LOSS',
-      sport: 'Other Sports',
-      isSport: true,
-      source: 'fallback',
-      comboLegs: legs.map((leg, i) => ({ ...leg, marketTicker: `KXLEG-${i}` })),
-    },
-  ];
-
-  it('uses the uploaded images when given', () => {
-    const [row, mve] = lostParlay([
-      { side: 'yes', text: 'Leg A' },
-      { side: 'yes', text: 'Leg B' },
-      { side: 'no', text: 'Leg C' },
-    ]);
-    const icons = { hit: '<:leg_hit:1>', miss: '<:leg_miss:2>', open: '<:leg_open:3>' };
-    const e = settlementEmbed(row, mve, ['hit', 'miss', null], icons).embeds![0]!;
+  it('fills each leg of a lost parlay by its own result', () => {
+    const e = settlementEmbed(parlayBet('settled_loss'), threeLegs, ['hit', 'miss', null], DOTS).embeds![0]!;
     expect(e.description!.split('\n')).toEqual([
-      '<:leg_hit:1> 🟢 **YES** · Leg A',
-      '<:leg_miss:2> 🟢 **YES** · Leg B',
-      '<:leg_open:3> 🔴 **NO** · Leg C',
+      '<:pick_hit:2> **NO** · Leg A',
+      '<:pick_miss:3> **YES** · Leg B',
+      '<:pick_open:4> **YES** · Leg C',
     ]);
   });
 
-  it('leaves a loss with no readable leg results plain', () => {
-    const [row, mve] = lostParlay([
-      { side: 'yes', text: 'Leg A' },
-      { side: 'no', text: 'Leg B' },
-    ]);
-    const e = settlementEmbed(row, mve, undefined).embeds![0]!;
-    expect(e.description).toBe('🟢 **YES** · Leg A\n🔴 **NO** · Leg B');
+  it('fills the legs of a won parlay', () => {
+    const e = settlementEmbed(parlayBet('settled_win'), threeLegs, ['hit', 'hit', 'hit'], DOTS).embeds![0]!;
+    expect(dotsOf(e)).toEqual([DOTS.hit, DOTS.hit, DOTS.hit]);
+  });
+
+  it.each(['settled_win', 'settled_loss'] as const)('uses gray dots on a %s parlay with no readable leg results', (status) => {
+    const e = settlementEmbed(parlayBet(status), threeLegs, undefined, DOTS).embeds![0]!;
+    expect(dotsOf(e)).toEqual([DOTS.open, DOTS.open, DOTS.open]);
+  });
+
+  it.each(['voided', 'closed_early_win', 'closed_early_loss'] as const)('never shows a hit or a miss on a %s parlay', (status) => {
+    const e = settlementEmbed(parlayBet(status), threeLegs, ['hit', 'miss', 'hit'], DOTS).embeds![0]!;
+    expect(dotsOf(e)).toEqual([DOTS.open, DOTS.open, DOTS.open]);
+  });
+
+  it.each([
+    ['settled_win', 'hit'],
+    ['settled_loss', 'miss'],
+    ['voided', 'open'],
+    ['closed_early_win', 'open'],
+    ['closed_early_loss', 'open'],
+  ] as const)('gives a single %s bet the %s dot on either side', (status, dot) => {
+    for (const side of ['yes', 'no'] as const) {
+      const e = settlementEmbed(bet({ status, side }), market, undefined, DOTS).embeds![0]!;
+      expect(e.description).toMatch(new RegExp(`^${DOTS[dot]} \\*\\*${side.toUpperCase()}\\*\\* · `));
+    }
   });
 
   it('never cuts an image tag in half on a long parlay', () => {
-    const [row, mve] = lostParlay(Array.from({ length: 60 }, () => ({ side: 'yes' as const, text: 'x'.repeat(100) })));
+    const long = parlay(Array.from({ length: 60 }, () => ({ side: 'yes' as const, text: 'x'.repeat(100) })));
     const id = '1234567890123456789';
-    const icons = { hit: `<:leg_hit:${id}>`, miss: `<:leg_miss:${id}>`, open: `<:leg_open:${id}>` };
-    const e = settlementEmbed(row, mve, ['miss', ...Array(59).fill('hit')], icons).embeds![0]!;
-    const lines = e.description!.split('\n');
-    expect(e.description!.length).toBeLessThanOrEqual(4096);
-    expect(lines.length).toBeGreaterThan(10);
-    expect(lines.at(-1)).toMatch(/^\u2026and \d+ more$/);
-    for (const line of lines.slice(0, -1)) expect(line).toMatch(/^<:leg_(hit|miss):\d{19}> 🟢 \*\*YES\*\* · x{100}$/);
-  });
-
-  it('does not mark parlay picks on a win or an early close', () => {
-    const mve: MarketInfo = {
-      marketTicker: 'KXMVE-WIN',
-      sport: 'Other Sports',
-      isSport: true,
-      source: 'fallback',
-      comboLegs: [
-        { side: 'yes', text: 'Leg A', marketTicker: 'KXLEG-A' },
-        { side: 'yes', text: 'Leg B', marketTicker: 'KXLEG-B' },
-      ],
+    const dots = {
+      placed: `<:pick_placed:${id}>`,
+      hit: `<:pick_hit:${id}>`,
+      miss: `<:pick_miss:${id}>`,
+      open: `<:pick_open:${id}>`,
     };
-    const win = settlementEmbed(
-      bet({ market_ticker: mve.marketTicker, status: 'settled_win', realized_pnl_micro: 2_500_000, open_qty_cc: 0 }),
-      mve,
-      ['hit', 'hit'],
-    ).embeds![0]!;
-    expect(win.description!.split('\n')[0]).toBe('🟢 **YES** · Leg A');
-
-    const early = settlementEmbed(
-      bet({ market_ticker: mve.marketTicker, status: 'closed_early_loss', realized_pnl_micro: -1_000_000 }),
-      mve,
-      ['hit', 'miss'],
-    ).embeds![0]!;
-    expect(early.description!.split('\n')[0]).toBe('🟢 **YES** · Leg A');
+    const placed = newBetEmbed(bet({ market_ticker: 'KXMVE-1' }), long, { dots }).embeds![0]!.description!;
+    const lost = settlementEmbed(parlayBet('settled_loss'), long, ['miss', ...Array(59).fill('hit')], dots).embeds![0]!.description!;
+    for (const description of [placed, lost]) {
+      expect(description.length).toBeLessThanOrEqual(4096);
+      const picks = description.split('\n\n')[0]!.split('\n');
+      expect(picks.length).toBeGreaterThan(10);
+      expect(picks.at(-1)).toMatch(/^\u2026and \d+ more$/);
+      for (const line of picks.slice(0, -1)) expect(line).toMatch(/^<:pick_(placed|hit|miss):\d{19}> \*\*YES\*\* · x{100}$/);
+    }
   });
 });
 
@@ -500,9 +478,10 @@ describe('importSummaryEmbed', () => {
     const info = new Map<string, MarketInfo>([
       ['MKT-A', { marketTicker: 'MKT-A', marketTitle: 'Will A happen?', sport: 'x', isSport: false, source: 'category' }],
     ]);
-    const e = importSummaryEmbed('TJ', imported, info).embeds![0]!;
+    const e = importSummaryEmbed('TJ', imported, info, DOTS).embeds![0]!;
     expect(e.title).toBe("TJ's active bets are now tracked");
     const lines = e.description!.split('\n');
+    expect(dotsOf(e)).toEqual([DOTS.placed, DOTS.placed]);
     expect(lines[0]).toContain('Will A happen?');
     expect(lines[0]).toContain('YES');
     expect(lines[0]).toContain('$4.00');
@@ -567,7 +546,7 @@ describe('userBetsEmbed', () => {
       bet({ order_id: 'lost-1', status: 'settled_loss', open_qty_cc: 0, realized_pnl_micro: -1_000_000, fees_micro: 0, market_ticker: 'MKT-C' }),
     ];
     const info = new Map<string, MarketInfo>([[market.marketTicker, market]]);
-    const e = userBetsEmbed('TJ', bets, info).embeds![0]!;
+    const e = userBetsEmbed('TJ', bets, info, undefined, DOTS).embeds![0]!;
 
     expect(e.title).toBe("TJ's tracked bets");
     expect(e.description).toContain('**1** active');
@@ -578,6 +557,9 @@ describe('userBetsEmbed', () => {
     expect(e.description).toContain('**Settled**');
     expect(e.description).toContain('Will the Lions beat the Packers?'); // active title via metadata
     expect(e.description).toContain('win +$2.50'); // 10 contracts payout minus $7.50 cost
+    expect(e.description).toContain(`${DOTS.placed} **YES** · Lions vs Packers`);
+    expect(e.description).toContain('✅ MKT-B');
+    expect(e.description).toContain('❌ MKT-C');
     expect(e.description).toContain('MKT-B'); // settled bet with no metadata falls back to ticker
     expect(e.description).toContain('+$2.43');
     expect(e.description).toContain('-$1.00');

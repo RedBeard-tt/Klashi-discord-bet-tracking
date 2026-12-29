@@ -11,14 +11,15 @@ import { describe, expect, it } from 'vitest';
 import { Classifier, type MarketInfo } from '../src/classify/index.js';
 import { BetTrackerDb, type BetRow } from '../src/db/index.js';
 import { newBetEmbed, settlementEmbed } from '../src/discord/embeds.js';
+import { FALLBACK_DOTS } from '../src/discord/pickDots.js';
 import type { GetEventResponse, GetMarketResponse, GetSeriesResponse } from '../src/kalshi/types.js';
 import { marksForStoredLegs, tickersMissingSettlement, withComponentSettlements } from '../src/parlayLegs.js';
 
 const DIR = 'test/fixtures/kalshi';
 
 /** The pick lines of the new-bet card, one per leg. Read them as a bettor would. */
-const YES = '\u{1F7E2} **YES** \u00b7';
-const NO = '\u{1F534} **NO** \u00b7';
+const YES = `${FALLBACK_DOTS.placed} **YES** \u00b7`;
+const NO = `${FALLBACK_DOTS.placed} **NO** \u00b7`;
 const CARDS: Record<string, string[]> = {
   'btc-15-minutes': [`${YES} BTC 15 min \u00b7 $49,214.24 target \u00b7 BTC price up in next 15 mins? \u00b7 Dec 24 - 7:00PM EST to 7:15PM EST`],
   'epl-winner': [`${YES} Chelsea vs Aston Villa \u00b7 Chelsea wins \u00b7 no extra time or penalties`],
@@ -82,15 +83,15 @@ describe('cards for recorded Kalshi markets', () => {
   });
 
   it.each([
-    ['parlay-lost-crypto', ['[\u2713]', '[x]', '[x]']],
-    ['parlay-lost-sports', ['[-]', '[-]', '[x]']], // the football game had not finished
-  ])('%s marks each leg from what Kalshi sends for a settled parlay', async (name, expected) => {
+    ['parlay-lost-crypto', ['hit', 'miss', 'miss']],
+    ['parlay-lost-sports', ['open', 'open', 'miss']], // the football game had not finished
+  ] as const)('%s marks each leg from what Kalshi sends for a settled parlay', async (name, expected) => {
     const { market, ticker, client } = await classify(name);
     const legs = (await client.getMarket(ticker)).market.mve_selected_legs;
     const missing = tickersMissingSettlement(market.comboLegs, legs);
     const components = await Promise.all(missing.map(async (t) => (await client.getMarket(t)).market));
     const marks = marksForStoredLegs(market.comboLegs, withComponentSettlements(legs, components));
     const card = settlementEmbed(bet(ticker, 'settled_loss'), market, marks).embeds![0]!.description!;
-    expect(card.split('\n').map((line) => line.split(' ')[0])).toEqual(expected);
+    expect(card.split('\n').map((line) => line.split(' ')[0])).toEqual(expected.map((dot) => FALLBACK_DOTS[dot]));
   });
 });

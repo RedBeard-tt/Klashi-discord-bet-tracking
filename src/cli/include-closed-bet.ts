@@ -15,7 +15,7 @@ import { parseArgs } from 'node:util';
 import { Classifier } from '../classify/index.js';
 import { loadConfig, type Config } from '../config.js';
 import { BetTrackerDb, FillsDoNotMatchError, netPnlMicro, type BetRow } from '../db/index.js';
-import { loadLegIcons } from '../discord/legIcons.js';
+import { loadPickDots } from '../discord/pickDots.js';
 import { DiscordPoster } from '../discord/poster.js';
 import { DiscordRest } from '../discord/rest.js';
 import { findClosedMarkets } from '../includeClosedBet.js';
@@ -76,7 +76,7 @@ async function run(cfg: Config, db: BetTrackerDb, wanted: string, hours: number,
     return ok;
   }
 
-  const deps = { db, poster, client, classifier: new Classifier(client, db), legIcons: await loadLegIcons({ rest }) };
+  const deps = { db, poster, client, classifier: new Classifier(client, db), dots: await loadPickDots({ rest }) };
   for (const bet of unposted) {
     if (await postResult(deps, bet)) continue;
     ok = false;
